@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Air String — AR-струна в воздухе</title>
+    <title>Air String — Рок-гитара и AR-игра</title>
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
@@ -21,9 +21,30 @@
         </div>
       </header>
 
+      <div id="game-hud" class="game-hud hidden" aria-live="polite">
+        <div class="stat-chip">
+          <span class="stat-label">Счёт</span>
+          <span id="stat-score" class="stat-value">0</span>
+        </div>
+        <div class="stat-chip">
+          <span class="stat-label">Комбо</span>
+          <span id="stat-combo" class="stat-value">0 <small id="stat-mult">x1</small></span>
+        </div>
+        <div class="stat-chip">
+          <span class="stat-label">Точность</span>
+          <span id="stat-acc" class="stat-value">—</span>
+        </div>
+      </div>
+
       <div class="hud hud-top-right">
         <div id="count-pill" class="count-pill hidden" title="Количество струн">Струн: 0</div>
         <div id="note-badge" class="note-badge hidden" title="Последняя нота">—</div>
+        <button id="game-btn" class="hud-btn game-btn" type="button" aria-pressed="false" title="AR-ритм-игра (G)">
+          <span id="game-label">AR-Игра</span> <kbd>G</kbd>
+        </button>
+        <button id="timbre-btn" class="hud-btn" type="button" title="Переключить тембр (T)">
+          <span id="timbre-label">Рок-гитара</span> <kbd>T</kbd>
+        </button>
         <button id="clear-btn" class="hud-btn" type="button" disabled title="Убрать все струны (C или Space)">
           Убрать все <kbd>C</kbd>
         </button>
@@ -34,15 +55,15 @@
 
       <div id="overlay" class="overlay">
         <div class="overlay-card">
-          <div class="overlay-kicker">Web AR Tech Demo</div>
+          <div class="overlay-kicker">Web AR Rock Demo</div>
           <h1>Air String</h1>
           <p class="overlay-lead">
-            Натягивай сколько угодно светящихся струн прямо в воздухе и играй на них вытянутым указательным пальцем.
+            Натягивай светящиеся струны в воздухе или включи <strong>AR-Игру</strong> с 4 вертикальными рок-струнами и падающими нотами.
           </p>
           <ol class="steps">
             <li><span>1</span>Сведи два щипка рядом до вспышки узла и разведи руки — можно повесить сколько угодно струн</li>
-            <li><span>2</span>Играй вытянутым указательным пальцем</li>
-            <li><span>3</span>Кулак на струне (0.7 сек) — убрать одну струну; два кулака (1 сек) — убрать все</li>
+            <li><span>2</span>Играй вытянутым указательным пальцем (звук рок-гитары или арфы)</li>
+            <li><span>3</span>Жми <strong>AR-Игра</strong> (<kbd>G</kbd>) для ритм-режима, а в свободном режиме — кулак на струне удаляет её</li>
           </ol>
           <button id="start-btn" class="start-btn" type="button">
             Запустить камеру

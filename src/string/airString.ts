@@ -5,9 +5,11 @@ import type {
   ClearAllState,
   CreationPhase,
   CreationPreview,
+  InstrumentMode,
   NoteInfo,
   PluckEvent,
   Point,
+  RippleEffect,
   SparkParticle,
   TrackedHand,
 } from '../types';
@@ -28,7 +30,9 @@ const CLEAR_ALL_HOLD_MS = 1000;
 const CLEAR_ALL_COOLDOWN_MS = 600;
 const FIST_STRING_HIT_RADIUS = 56;
 
-const MAX_SPARKS = 140;
+const MAX_SPARKS = 160;
+const MAX_RIPPLES = 24;
+const MAX_TRAIL_POINTS = 9;
 
 interface SegmentHit {
   hit: boolean;
@@ -109,6 +113,8 @@ export class StringController {
   public preview: CreationPreview | null = null;
   public clearAll: ClearAllState = { active: false, progress: 0, center: { x: 0, y: 0 } };
   public sparks: SparkParticle[] = [];
+  public ripples: RippleEffect[] = [];
+  public trails = new Map<string, Point[]>();
 
   private nextId = 1;
   private creationPhase: CreationPhase = 'idle';
@@ -143,6 +149,11 @@ export class StringController {
     this.lastPluckByHandString.clear();
   }
 
+  public spawnBurst(origin: Point, hue: number, count: number, intensity = 0.85): void {
+    this.spawnSparks(origin, hue, count, intensity);
+    this.spawnRipple(origin, hue, 42 + intensity * 46);
+  }
+
   private resetCreation(): void {
     this.creationPhase = 'idle';
     this.armElapsedMs = 0;
@@ -161,34 +172,87 @@ export class StringController {
     dt: number,
     nowMs: number,
     viewportWidth: number,
+    instrumentMode: InstrumentMode,
     onPluck: (event: PluckEvent) => void,
   ): void {
     const safeDt = Math.min(Math.max(dt, 0.001), 0.05);
     const dtMs = safeDt * 1000;
 
-    // Update per-hand consecutive frame counts for teleport/entry protection
-    const seenIds = new Set<string>();
-    for (const hand of hands) {
-      seenIds.add(hand.id);
-      this.consecutiveFrames.set(hand.id, (this.consecutiveFrames.get(hand.id) ?? 0) + 1);
-    }
-    for (const id of Array.from(this.consecutiveFrames.keys())) {
-      if (!seenIds.has(id)) {
-        this.consecutiveFrames.delete(id);
-        this.prevIndexTips.delete(id);
-      }
-    }
+    this.trackHandsAndTrails(hands);
 
-    this.updateCreation(hands, dtMs, nowMs, viewportWidth, onPluck);
+    this.updateCreation(hands, dtMs, nowMs, viewportWidth, instrumentMode, onPluck);
     this.updateDeletion(hands, dtMs, nowMs);
-    this.updatePlucking(hands, safeDt, nowMs, viewportWidth, onPluck);
 
-    // Save current index fingertips for next frame
+    if (
+      this.creationPhase === 'idle' &&
+      this.strings.length > 0 &&
+      nowMs >= this.graceUntil &&
+      !this.clearAll.active
+    ) {
+      this.checkStringPlucks(hands, this.strings, safeDt, nowMs, viewportWidth, 'free', onPluck);
+    }
+
     for (const hand of hands) {
       this.prevIndexTips.set(hand.id, { ...hand.indexTip });
     }
 
-    this.updateVibrationsAndSparks(safeDt);
+    this.updateVibrationsAndEffects(safeDt);
+  }
+
+  public updateGamePlucks(
+    hands: TrackedHand[],
+    gameStrings: AirString[],
+    dt: number,
+    nowMs: number,
+    viewportWidth: number,
+    onPluck: (event: PluckEvent) => void,
+  ): void {
+    const safeDt = Math.min(Math.max(dt, 0.001), 0.05);
+
+    this.resetCreation();
+    this.resetClearAll();
+    this.trackHandsAndTrails(hands);
+
+    this.checkStringPlucks(hands, gameStrings, safeDt, nowMs, viewportWidth, 'game', onPluck);
+
+    for (const hand of hands) {
+      this.prevIndexTips.set(hand.id, { ...hand.indexTip });
+    }
+
+    this.updateEffectsOnly(safeDt);
+  }
+
+  private trackHandsAndTrails(hands: TrackedHand[]): void {
+    const seenIds = new Set<string>();
+    for (const hand of hands) {
+      seenIds.add(hand.id);
+      this.consecutiveFrames.set(hand.id, (this.consecutiveFrames.get(hand.id) ?? 0) + 1);
+
+      if (hand.isIndexExtended) {
+        const trail = this.trails.get(hand.id) ?? [];
+        trail.push({ ...hand.indexTip });
+        if (trail.length > MAX_TRAIL_POINTS) {
+          trail.shift();
+        }
+        this.trails.set(hand.id, trail);
+      } else {
+        const trail = this.trails.get(hand.id);
+        if (trail && trail.length > 0) {
+          trail.shift();
+          if (trail.length === 0) {
+            this.trails.delete(hand.id);
+          }
+        }
+      }
+    }
+
+    for (const id of Array.from(this.consecutiveFrames.keys())) {
+      if (!seenIds.has(id)) {
+        this.consecutiveFrames.delete(id);
+        this.prevIndexTips.delete(id);
+        this.trails.delete(id);
+      }
+    }
   }
 
   private updateCreation(
@@ -196,6 +260,7 @@ export class StringController {
     dtMs: number,
     nowMs: number,
     viewportWidth: number,
+    instrumentMode: InstrumentMode,
     onPluck: (event: PluckEvent) => void,
   ): void {
     const pinchingHands = hands.filter((hand) => hand.isPinching);
@@ -280,7 +345,7 @@ export class StringController {
         this.pinchDroppedMs = 0;
 
         if (length >= STRETCH_START_LENGTH) {
-          const note = mapLengthToNote(length, viewportWidth);
+          const note = mapLengthToNote(length, viewportWidth, instrumentMode);
           this.creationPhase = 'stretching';
           this.lastStretch = {
             p1: { ...p1 },
@@ -314,7 +379,7 @@ export class StringController {
       case 'stretching': {
         if (hasTwoPinches && p1 && p2) {
           this.pinchDroppedMs = 0;
-          const note = mapLengthToNote(length, viewportWidth);
+          const note = mapLengthToNote(length, viewportWidth, instrumentMode);
           this.lastStretch = {
             p1: { ...p1 },
             p2: { ...p2 },
@@ -358,7 +423,10 @@ export class StringController {
               this.strings.push(newString);
               this.graceUntil = nowMs + CREATION_GRACE_MS;
               this.spawnSparks(strMid, s.note.hue, 14, 0.75);
+              this.spawnRipple(strMid, s.note.hue, 58);
               onPluck({
+                stringId: newString.id,
+                point: strMid,
                 freq: s.note.freq,
                 velocity: 0.34,
                 pluckPos: 0.5,
@@ -414,7 +482,6 @@ export class StringController {
       return;
     }
 
-    // Decay clear-all progress when not holding two fists
     this.clearAllElapsedMs = Math.max(0, this.clearAllElapsedMs - dtMs * 2);
     this.clearAll = { active: false, progress: 0, center: this.clearAll.center };
 
@@ -450,22 +517,15 @@ export class StringController {
     }
   }
 
-  private updatePlucking(
+  private checkStringPlucks(
     hands: TrackedHand[],
+    targetStrings: AirString[],
     safeDt: number,
     nowMs: number,
     viewportWidth: number,
+    scope: 'free' | 'game',
     onPluck: (event: PluckEvent) => void,
   ): void {
-    if (
-      this.creationPhase !== 'idle' ||
-      this.strings.length === 0 ||
-      nowMs < this.graceUntil ||
-      this.clearAll.active
-    ) {
-      return;
-    }
-
     for (const hand of hands) {
       if (!hand.isIndexExtended) continue;
       if ((this.consecutiveFrames.get(hand.id) ?? 0) < 2) continue;
@@ -482,8 +542,8 @@ export class StringController {
       const mx = hand.indexTip.x - prev.x;
       const my = hand.indexTip.y - prev.y;
 
-      for (const s of this.strings) {
-        const key = `${hand.id}:${s.id}`;
+      for (const s of targetStrings) {
+        const key = `${scope}:${hand.id}:${s.id}`;
         const lastTime = this.lastPluckByHandString.get(key) ?? 0;
         if (nowMs - lastTime < PLUCK_COOLDOWN_MS) continue;
 
@@ -506,9 +566,12 @@ export class StringController {
 
         this.lastPluckByHandString.set(key, nowMs);
         this.spawnSparks(hit.point, s.note.hue, Math.round(10 + velocity * 6), velocity);
+        this.spawnRipple(hit.point, s.note.hue, 38 + velocity * 46);
 
         const pan = ((hit.point.x / Math.max(viewportWidth, 1)) * 2 - 1) * 0.75;
         onPluck({
+          stringId: s.id,
+          point: hit.point,
           freq: s.note.freq,
           velocity,
           pluckPos: Math.min(Math.max(hit.t, 0.05), 0.95),
@@ -520,7 +583,7 @@ export class StringController {
     }
   }
 
-  private updateVibrationsAndSparks(safeDt: number): void {
+  private updateVibrationsAndEffects(safeDt: number): void {
     for (const s of this.strings) {
       const vib = s.vibration;
       vib.amplitude *= Math.exp(-3.0 * safeDt);
@@ -530,6 +593,10 @@ export class StringController {
       if (vib.glow < 0.01) vib.glow = 0;
     }
 
+    this.updateEffectsOnly(safeDt);
+  }
+
+  private updateEffectsOnly(safeDt: number): void {
     for (let i = this.sparks.length - 1; i >= 0; i--) {
       const p = this.sparks[i];
       p.life += safeDt;
@@ -542,6 +609,33 @@ export class StringController {
       p.vx *= Math.exp(-3.2 * safeDt);
       p.vy = p.vy * Math.exp(-3.2 * safeDt) + 120 * safeDt;
     }
+
+    for (let i = this.ripples.length - 1; i >= 0; i--) {
+      const r = this.ripples[i];
+      r.life += safeDt;
+      if (r.life >= r.maxLife) {
+        this.ripples.splice(i, 1);
+        continue;
+      }
+      const t = r.life / r.maxLife;
+      const eased = 1 - Math.pow(1 - t, 3);
+      r.radius = 6 + eased * r.maxRadius;
+    }
+  }
+
+  private spawnRipple(origin: Point, hue: number, maxRadius: number): void {
+    if (this.ripples.length >= MAX_RIPPLES) {
+      this.ripples.shift();
+    }
+    this.ripples.push({
+      x: origin.x,
+      y: origin.y,
+      radius: 6,
+      maxRadius,
+      life: 0,
+      maxLife: 0.42,
+      hue,
+    });
   }
 
   private spawnSparksAlongString(s: AirString, hue: number, count: number): void {

@@ -29,6 +29,9 @@ export interface NoteInfo {
   hue: number;
 }
 
+export type InstrumentMode = 'rock' | 'harp';
+export type AppMode = 'free' | 'game';
+
 export type CreationPhase = 'idle' | 'arming' | 'armed' | 'stretching';
 
 export interface CreationPreview {
@@ -78,7 +81,49 @@ export interface SparkParticle {
   hue: number;
 }
 
+export interface RippleEffect {
+  x: number;
+  y: number;
+  radius: number;
+  maxRadius: number;
+  life: number;
+  maxLife: number;
+  hue: number;
+}
+
+export interface FloatingText {
+  x: number;
+  y: number;
+  text: string;
+  color: string;
+  life: number;
+  maxLife: number;
+  scale: number;
+}
+
+export interface GameNote {
+  id: number;
+  lane: number;
+  spawnTimeSec: number;
+  hitTimeSec: number;
+  y: number;
+  hue: number;
+  noteName: string;
+  status: 'active' | 'hit' | 'missed';
+}
+
+export interface GameStats {
+  score: number;
+  combo: number;
+  maxCombo: number;
+  multiplier: number;
+  hits: number;
+  misses: number;
+}
+
 export interface PluckEvent {
+  stringId: number;
+  point: Point;
   freq: number;
   velocity: number;
   pluckPos: number;
@@ -94,4 +139,5 @@ export type AppState =
   | 'stretching'
   | 'ready'
   | 'deleting'
-  | 'clearing_all';
+  | 'clearing_all'
+  | 'game';

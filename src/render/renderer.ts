@@ -1,9 +1,11 @@
+import type { RhythmGame } from '../game/rhythmGame';
 import type {
   AirString,
   ClearAllState,
   CoverRect,
   CreationPreview,
   Point,
+  RippleEffect,
   SparkParticle,
   TrackedHand,
 } from '../types';
@@ -43,7 +45,7 @@ export function computeCoverRect(
 }
 
 function lerpHue(from: number, to: number, t: number): number {
-  let delta = ((to - from + 540) % 360) - 180;
+  const delta = ((to - from + 540) % 360) - 180;
   return (from + delta * t + 360) % 360;
 }
 
@@ -78,7 +80,7 @@ function drawVignette(ctx: CanvasRenderingContext2D, width: number, height: numb
     radius,
   );
   gradient.addColorStop(0, 'rgba(6, 9, 16, 0)');
-  gradient.addColorStop(1, 'rgba(6, 9, 16, 0.46)');
+  gradient.addColorStop(1, 'rgba(6, 9, 16, 0.5)');
   ctx.fillStyle = gradient;
   ctx.fillRect(0, 0, width, height);
 }
@@ -218,7 +220,6 @@ function drawPreview(ctx: CanvasRenderingContext2D, preview: CreationPreview, no
     return;
   }
 
-  // stretching phase
   const { p1, p2, note, length } = preview;
   const isLongEnough = length >= 140 && note !== null;
   const hue = isLongEnough ? note.hue : 210;
@@ -248,7 +249,12 @@ function drawPreview(ctx: CanvasRenderingContext2D, preview: CreationPreview, no
   }
 }
 
-function drawActiveString(ctx: CanvasRenderingContext2D, active: AirString, nowMs: number): void {
+function drawActiveString(
+  ctx: CanvasRenderingContext2D,
+  active: AirString,
+  nowMs: number,
+  showMidPill = true,
+): void {
   const { p1, p2, note, vibration, deleteProgress, deletePoint } = active;
   const dx = p2.x - p1.x;
   const dy = p2.y - p1.y;
@@ -256,7 +262,8 @@ function drawActiveString(ctx: CanvasRenderingContext2D, active: AirString, nowM
   const nx = -dy / len;
   const ny = dx / len;
 
-  const hue = deleteProgress > 0 ? lerpHue(note.hue, 355, Math.min(deleteProgress * 1.2, 1)) : note.hue;
+  const hue =
+    deleteProgress > 0 ? lerpHue(note.hue, 355, Math.min(deleteProgress * 1.2, 1)) : note.hue;
   const tremor = deleteProgress > 0 ? Math.sin(nowMs * 0.065) * 4.5 * deleteProgress : 0;
 
   const segments = 48;
@@ -273,7 +280,8 @@ function drawActiveString(ctx: CanvasRenderingContext2D, active: AirString, nowM
       Math.sin(Math.PI * vibration.pluckPos) *
       Math.cos(vibration.phase * 2.0);
     const env = Math.sin(Math.PI * t);
-    const displacement = vibration.sign * vibration.amplitude * (harmonic1 + harmonic2) + tremor * env;
+    const displacement =
+      vibration.sign * vibration.amplitude * (harmonic1 + harmonic2) + tremor * env;
 
     points.push({
       x: baseX + nx * displacement,
@@ -295,7 +303,6 @@ function drawActiveString(ctx: CanvasRenderingContext2D, active: AirString, nowM
 
   const glowBoost = Math.max(vibration.glow, deleteProgress * 0.75);
 
-  // Wide outer aura
   tracePath();
   ctx.strokeStyle = `hsla(${hue}, 95%, 64%, ${0.24 + glowBoost * 0.34})`;
   ctx.lineWidth = 10 + glowBoost * 12;
@@ -303,14 +310,12 @@ function drawActiveString(ctx: CanvasRenderingContext2D, active: AirString, nowM
   ctx.shadowBlur = 24 + glowBoost * 24;
   ctx.stroke();
 
-  // Saturated body
   tracePath();
   ctx.strokeStyle = `hsla(${hue}, 95%, 72%, 0.92)`;
   ctx.lineWidth = 3.6 + glowBoost * 1.8;
   ctx.shadowBlur = 12;
   ctx.stroke();
 
-  // Luminous white core
   tracePath();
   ctx.strokeStyle = `rgba(255, 255, 255, ${0.85 + glowBoost * 0.15})`;
   ctx.lineWidth = 1.6;
@@ -321,13 +326,119 @@ function drawActiveString(ctx: CanvasRenderingContext2D, active: AirString, nowM
   drawAnchor(ctx, p1, hue, 7, glowBoost * 0.8);
   drawAnchor(ctx, p2, hue, 7, glowBoost * 0.8);
 
-  const midX = (p1.x + p2.x) * 0.5 + nx * -28;
-  const midY = (p1.y + p2.y) * 0.5 + ny * -28;
-  drawNotePill(ctx, midX, midY, note.noteName, hue);
+  if (showMidPill) {
+    const midX = (p1.x + p2.x) * 0.5 + nx * -28;
+    const midY = (p1.y + p2.y) * 0.5 + ny * -28;
+    drawNotePill(ctx, midX, midY, note.noteName, hue);
+  }
 
   if (deleteProgress > 0.02) {
     const ringPoint = deletePoint ?? { x: (p1.x + p2.x) * 0.5, y: (p1.y + p2.y) * 0.5 };
     drawProgressRing(ctx, ringPoint, 28, deleteProgress, '#fb7185', 4);
+  }
+}
+
+function drawGameOverlay(
+  ctx: CanvasRenderingContext2D,
+  game: RhythmGame,
+  canvasWidth: number,
+  nowMs: number,
+): void {
+  const pulse = (Math.sin(nowMs * 0.008) + 1) * 0.5;
+
+  // Subtle horizontal target rail across all 4 lanes
+  const leftX = Math.max(24, game.getLaneX(0) - 56);
+  const rightX = Math.min(canvasWidth - 24, game.getLaneX(3) + 56);
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(leftX, game.hitY);
+  ctx.lineTo(rightX, game.hitY);
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+  ctx.lineWidth = 2;
+  ctx.setLineDash([8, 10]);
+  ctx.stroke();
+  ctx.restore();
+
+  // Target hit rings and bottom note pills per lane
+  for (let i = 0; i < game.strings.length; i++) {
+    const s = game.strings[i];
+    const x = s.p1.x;
+    const flash = game.laneFlash[i] ?? 0;
+    const r = 28 + flash * 8;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(x, game.hitY, r, 0, Math.PI * 2);
+    ctx.fillStyle = `hsla(${s.note.hue}, 90%, 60%, ${0.08 + flash * 0.34})`;
+    ctx.fill();
+    ctx.lineWidth = 2.6 + flash * 2.2;
+    ctx.strokeStyle = `hsla(${s.note.hue}, 95%, 74%, ${0.62 + flash * 0.38})`;
+    ctx.shadowColor = `hsl(${s.note.hue}, 95%, 64%)`;
+    ctx.shadowBlur = 14 + flash * 24;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(x, game.hitY, r + 6 + pulse * 4, 0, Math.PI * 2);
+    ctx.strokeStyle = `hsla(${s.note.hue}, 95%, 72%, ${0.14 + flash * 0.25})`;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.restore();
+
+    drawNotePill(ctx, x, s.p2.y + 24, s.note.noteName, s.note.hue);
+  }
+
+  // Falling notes
+  for (const note of game.notes) {
+    if (note.status !== 'active') continue;
+    const x = game.getLaneX(note.lane);
+    const y = note.y;
+    const nearHit = Math.abs(y - game.hitY) < 42;
+    const orbRadius = nearHit ? 24 : 21;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(x, y, orbRadius + 8, 0, Math.PI * 2);
+    ctx.fillStyle = `hsla(${note.hue}, 95%, 62%, ${nearHit ? 0.35 : 0.2})`;
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(x, y, orbRadius, 0, Math.PI * 2);
+    const grad = ctx.createRadialGradient(x - 5, y - 6, 3, x, y, orbRadius);
+    grad.addColorStop(0, '#ffffff');
+    grad.addColorStop(0.42, `hsl(${note.hue}, 95%, 74%)`);
+    grad.addColorStop(1, `hsl(${note.hue}, 90%, 48%)`);
+    ctx.fillStyle = grad;
+    ctx.shadowColor = `hsl(${note.hue}, 95%, 62%)`;
+    ctx.shadowBlur = nearHit ? 28 : 18;
+    ctx.fill();
+
+    ctx.font = '800 12px Inter, system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#090d16';
+    ctx.shadowBlur = 0;
+    ctx.fillText(note.noteName, x, y + 0.5);
+    ctx.restore();
+  }
+
+  // Floating judgement popups
+  for (const popup of game.popups) {
+    const t = popup.life / popup.maxLife;
+    const alpha = Math.max(1 - Math.pow(t, 1.8), 0);
+    const scale = popup.scale * (1 + Math.sin(Math.min(t * 4, 1) * Math.PI) * 0.14);
+
+    ctx.save();
+    ctx.translate(popup.x, popup.y);
+    ctx.scale(scale, scale);
+    ctx.globalAlpha = alpha;
+    ctx.font = '800 20px Inter, system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = popup.color;
+    ctx.shadowColor = popup.color;
+    ctx.shadowBlur = 16;
+    ctx.fillText(popup.text, 0, 0);
+    ctx.restore();
   }
 }
 
@@ -343,6 +454,45 @@ function drawClearAllOverlay(ctx: CanvasRenderingContext2D, clearAll: ClearAllSt
   ctx.shadowColor = 'rgba(0, 0, 0, 0.65)';
   ctx.shadowBlur = 8;
   ctx.fillText('Удалить все', clearAll.center.x, clearAll.center.y + 68);
+  ctx.restore();
+}
+
+function drawTrails(ctx: CanvasRenderingContext2D, trails: Map<string, Point[]>): void {
+  if (trails.size === 0) return;
+
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.globalCompositeOperation = 'lighter';
+
+  for (const points of trails.values()) {
+    if (points.length < 2) continue;
+    for (let i = 1; i < points.length; i++) {
+      const t = i / (points.length - 1);
+      ctx.beginPath();
+      ctx.moveTo(points[i - 1].x, points[i - 1].y);
+      ctx.lineTo(points[i].x, points[i].y);
+      ctx.strokeStyle = `rgba(94, 234, 212, ${t * 0.55})`;
+      ctx.lineWidth = 1.5 + t * 6.5;
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+function drawRipples(ctx: CanvasRenderingContext2D, ripples: RippleEffect[]): void {
+  if (ripples.length === 0) return;
+
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  for (const r of ripples) {
+    const alpha = Math.max(1 - r.life / r.maxLife, 0);
+    ctx.beginPath();
+    ctx.arc(r.x, r.y, r.radius, 0, Math.PI * 2);
+    ctx.strokeStyle = `hsla(${r.hue}, 100%, 76%, ${alpha * 0.72})`;
+    ctx.lineWidth = 1.5 + alpha * 3.5;
+    ctx.stroke();
+  }
   ctx.restore();
 }
 
@@ -386,7 +536,6 @@ function drawHands(ctx: CanvasRenderingContext2D, hands: TrackedHand[], hasStrin
       ctx.fillStyle = '#ffffff';
       ctx.fill();
     } else {
-      // Dim indicator so the user sees the finger isn't extended to pluck
       ctx.beginPath();
       ctx.arc(hand.indexTip.x, hand.indexTip.y, 4, 0, Math.PI * 2);
       ctx.fillStyle = 'rgba(255, 255, 255, 0.28)';
@@ -422,19 +571,30 @@ export function render(
   strings: AirString[],
   clearAll: ClearAllState,
   sparks: SparkParticle[],
+  ripples: RippleEffect[],
+  trails: Map<string, Point[]>,
+  game: RhythmGame | null,
   nowMs: number,
 ): void {
   drawMirroredVideo(ctx, video, coverRect, canvasWidth, canvasHeight);
   drawVignette(ctx, canvasWidth, canvasHeight);
 
-  for (const active of strings) {
-    drawActiveString(ctx, active, nowMs);
+  const visibleStrings = game ? game.strings : strings;
+  for (const active of visibleStrings) {
+    drawActiveString(ctx, active, nowMs, !game);
   }
-  if (preview) {
+
+  if (game) {
+    drawGameOverlay(ctx, game, canvasWidth, nowMs);
+  } else if (preview) {
     drawPreview(ctx, preview, nowMs);
   }
 
+  drawRipples(ctx, ripples);
   drawSparks(ctx, sparks);
-  drawHands(ctx, hands, strings.length > 0);
-  drawClearAllOverlay(ctx, clearAll);
+  drawTrails(ctx, trails);
+  drawHands(ctx, hands, visibleStrings.length > 0);
+  if (!game) {
+    drawClearAllOverlay(ctx, clearAll);
+  }
 }

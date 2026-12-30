@@ -1,7 +1,8 @@
 import { StringSynth } from './audio/stringSynth';
+import { RhythmGame } from './game/rhythmGame';
 import { computeCoverRect, render } from './render/renderer';
 import { StringController } from './string/airString';
-import type { AppState, CoverRect, NoteInfo, TrackedHand } from './types';
+import type { AppMode, AppState, CoverRect, InstrumentMode, NoteInfo, TrackedHand } from './types';
 import { HandTracker } from './vision/handTracker';
 
 const HINT_BY_STATE: Record<AppState, string> = {
@@ -12,6 +13,7 @@ const HINT_BY_STATE: Record<AppState, string> = {
   ready: 'Играй указательным пальцем · Кулак на струне — убрать · Два кулака — убрать все',
   deleting: 'Держи кулак, чтобы убрать струну…',
   clearing_all: 'Держи два кулака, чтобы убрать все струны…',
+  game: 'Бей указательными пальцами по струнам, когда нота входит в кольцо!',
 };
 
 const video = document.getElementById('webcam') as HTMLVideoElement;
@@ -25,17 +27,30 @@ const statusMsg = document.getElementById('status-msg') as HTMLParagraphElement;
 const hintPill = document.getElementById('hint-pill') as HTMLDivElement;
 const countPill = document.getElementById('count-pill') as HTMLDivElement;
 const noteBadge = document.getElementById('note-badge') as HTMLDivElement;
+const gameBtn = document.getElementById('game-btn') as HTMLButtonElement;
+const gameLabel = document.getElementById('game-label') as HTMLSpanElement;
+const timbreBtn = document.getElementById('timbre-btn') as HTMLButtonElement;
+const timbreLabel = document.getElementById('timbre-label') as HTMLSpanElement;
 const clearBtn = document.getElementById('clear-btn') as HTMLButtonElement;
 const muteBtn = document.getElementById('mute-btn') as HTMLButtonElement;
 const muteLabel = document.getElementById('mute-label') as HTMLSpanElement;
 
+const gameHud = document.getElementById('game-hud') as HTMLDivElement;
+const statScore = document.getElementById('stat-score') as HTMLSpanElement;
+const statCombo = document.getElementById('stat-combo') as HTMLSpanElement;
+const statAcc = document.getElementById('stat-acc') as HTMLSpanElement;
+
 const tracker = new HandTracker();
 const synth = new StringSynth();
 const controller = new StringController();
+const rhythmGame = new RhythmGame();
 
 let viewportWidth = window.innerWidth;
 let viewportHeight = window.innerHeight;
 let coverRect: CoverRect = { drawWidth: viewportWidth, drawHeight: viewportHeight, offsetX: 0, offsetY: 0 };
+
+let appMode: AppMode = 'free';
+let instrumentMode: InstrumentMode = 'rock';
 
 let running = false;
 let rafId = 0;
@@ -56,6 +71,9 @@ function updateCanvasSize(): void {
   canvas.height = Math.max(1, Math.round(viewportHeight * dpr));
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   coverRect = computeCoverRect(video.videoWidth, video.videoHeight, viewportWidth, viewportHeight);
+  if (rhythmGame.isActive()) {
+    rhythmGame.resize(viewportWidth, viewportHeight);
+  }
 }
 
 function setStatus(message: string, isError = false): void {
@@ -64,15 +82,30 @@ function setStatus(message: string, isError = false): void {
 }
 
 function syncHud(): void {
-  const state = controller.getState();
+  const inGame = appMode === 'game';
+  const state: AppState = inGame ? 'game' : controller.getState();
+
   if (state !== lastState) {
     lastState = state;
     hintPill.textContent = HINT_BY_STATE[state];
     hintPill.dataset.mode = state;
   }
 
+  gameHud.classList.toggle('hidden', !inGame);
+  if (inGame) {
+    const s = rhythmGame.stats;
+    statScore.textContent = String(s.score);
+    statCombo.innerHTML = `${s.combo} <small id="stat-mult">x${s.multiplier}</small>`;
+    const total = s.hits + s.misses;
+    statAcc.textContent = total > 0 ? `${Math.round((s.hits / total) * 100)}%` : '—';
+  }
+
   const count = controller.strings.length;
-  if (count !== lastCount) {
+  if (inGame) {
+    countPill.classList.add('hidden');
+    clearBtn.disabled = true;
+    lastCount = -1;
+  } else if (count !== lastCount) {
     lastCount = count;
     clearBtn.disabled = count === 0;
     if (count > 0) {
@@ -84,8 +117,9 @@ function syncHud(): void {
     }
   }
 
-  const previewNote = controller.preview?.phase === 'stretching' ? controller.preview.note : null;
-  const displayedNote = previewNote ?? (count > 0 ? lastPlayedNote : null);
+  const previewNote =
+    !inGame && controller.preview?.phase === 'stretching' ? controller.preview.note : null;
+  const displayedNote = previewNote ?? (inGame || count > 0 ? lastPlayedNote : null);
   const noteText = displayedNote ? displayedNote.noteName : '';
   if (noteText !== lastNoteLabel) {
     lastNoteLabel = noteText;
@@ -100,6 +134,28 @@ function syncHud(): void {
   }
 }
 
+function toggleGameMode(): void {
+  if (appMode === 'free') {
+    appMode = 'game';
+    rhythmGame.start(viewportWidth, viewportHeight);
+    gameBtn.setAttribute('aria-pressed', 'true');
+    gameLabel.textContent = 'Выйти из игры';
+  } else {
+    appMode = 'free';
+    rhythmGame.stop();
+    gameBtn.setAttribute('aria-pressed', 'false');
+    gameLabel.textContent = 'AR-Игра';
+  }
+  lastState = null;
+  syncHud();
+}
+
+function toggleTimbre(): void {
+  instrumentMode = instrumentMode === 'rock' ? 'harp' : 'rock';
+  synth.setMode(instrumentMode);
+  timbreLabel.textContent = instrumentMode === 'rock' ? 'Рок-гитара' : 'Арфа';
+}
+
 function toggleMute(): void {
   const nextMuted = !synth.isMuted();
   synth.setMuted(nextMuted);
@@ -108,6 +164,7 @@ function toggleMute(): void {
 }
 
 function clearAllStrings(): void {
+  if (appMode === 'game') return;
   controller.clearAllStrings();
   lastPlayedNote = null;
   syncHud();
@@ -127,10 +184,33 @@ function frame(nowMs: number): void {
     }
   }
 
-  controller.update(latestHands, dt, nowMs, viewportWidth, (event) => {
-    lastPlayedNote = { noteName: event.noteName, hue: event.hue };
-    synth.pluck(event.freq, event.velocity, event.pluckPos, event.pan);
-  });
+  if (appMode === 'game') {
+    rhythmGame.update(dt, (step) => {
+      synth.playBeat(step);
+    });
+    controller.updateGamePlucks(
+      latestHands,
+      rhythmGame.strings,
+      dt,
+      nowMs,
+      viewportWidth,
+      (event) => {
+        lastPlayedNote = { noteName: event.noteName, hue: event.hue };
+        const result = rhythmGame.handleLanePluck(event.stringId, event.point);
+        if (result.judgement === 'perfect') {
+          controller.spawnBurst(event.point, result.hue, 18, 1.0);
+        } else if (result.judgement === 'good') {
+          controller.spawnBurst(event.point, result.hue, 12, 0.8);
+        }
+        synth.pluck(event.freq, event.velocity, event.pluckPos, event.pan);
+      },
+    );
+  } else {
+    controller.update(latestHands, dt, nowMs, viewportWidth, instrumentMode, (event) => {
+      lastPlayedNote = { noteName: event.noteName, hue: event.hue };
+      synth.pluck(event.freq, event.velocity, event.pluckPos, event.pan);
+    });
+  }
 
   render(
     ctx,
@@ -143,6 +223,9 @@ function frame(nowMs: number): void {
     controller.strings,
     controller.clearAll,
     controller.sparks,
+    controller.ripples,
+    controller.trails,
+    appMode === 'game' ? rhythmGame : null,
     nowMs,
   );
 
@@ -156,6 +239,7 @@ async function startDemo(): Promise<void> {
 
   try {
     await synth.init();
+    synth.setMode(instrumentMode);
 
     if (!navigator.mediaDevices?.getUserMedia) {
       throw new Error('Браузер не поддерживает доступ к камере (нужен localhost или HTTPS).');
@@ -199,14 +283,22 @@ startBtn.addEventListener('click', () => {
   void startDemo();
 });
 
+gameBtn.addEventListener('click', toggleGameMode);
+timbreBtn.addEventListener('click', toggleTimbre);
 clearBtn.addEventListener('click', clearAllStrings);
 muteBtn.addEventListener('click', toggleMute);
 
 window.addEventListener('resize', updateCanvasSize);
 window.addEventListener('keydown', (event) => {
   if (event.repeat) return;
-  if (event.code === 'KeyC' || event.code === 'Space') {
+  if (event.code === 'KeyG') {
     if (running) {
+      toggleGameMode();
+    }
+  } else if (event.code === 'KeyT') {
+    toggleTimbre();
+  } else if (event.code === 'KeyC' || event.code === 'Space') {
+    if (running && appMode === 'free') {
       event.preventDefault();
       clearAllStrings();
     }
