@@ -35,6 +35,15 @@ export const AR_GAME_LANES: NoteInfo[] = [
   { noteName: 'E3', freq: 164.81, hue: 190 },
 ];
 
+export const CLASSIC_ROCK_GUITAR_STRINGS: NoteInfo[] = [
+  { noteName: 'E2', freq: 82.41, hue: 350 },
+  { noteName: 'A2', freq: 110.0, hue: 14 },
+  { noteName: 'D3', freq: 146.83, hue: 32 },
+  { noteName: 'G3', freq: 196.0, hue: 48 },
+  { noteName: 'B3', freq: 246.94, hue: 188 },
+  { noteName: 'E4', freq: 329.63, hue: 282 },
+];
+
 const MIN_NORM_LEN = 0.12;
 const MAX_NORM_LEN = 0.78;
 

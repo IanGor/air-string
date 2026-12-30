@@ -1,4 +1,4 @@
-import { mapLengthToNote } from '../music/scale';
+import { CLASSIC_ROCK_GUITAR_STRINGS, mapLengthToNote } from '../music/scale';
 import type {
   AirString,
   AppState,
@@ -161,6 +161,54 @@ export class StringController {
   public spawnBurst(origin: Point, hue: number, count: number, intensity = 0.85): void {
     this.spawnSparks(origin, hue, count, intensity);
     this.spawnRipple(origin, hue, 42 + intensity * 46);
+  }
+
+  public loadClassicRockGuitar(
+    viewportWidth: number,
+    viewportHeight: number,
+    nowMs: number,
+  ): void {
+    this.strings = [];
+    this.resetCreation();
+    this.resetClearAll();
+    this.lastPluckByHandString.clear();
+
+    const x1 = viewportWidth * 0.15;
+    const x2 = viewportWidth * 0.85;
+    const yTop = viewportHeight * 0.28;
+    const yBottom = viewportHeight * 0.78;
+    const tiltOffset = viewportHeight * 0.04;
+    const count = CLASSIC_ROCK_GUITAR_STRINGS.length;
+
+    for (let i = 0; i < count; i++) {
+      const t = count > 1 ? i / (count - 1) : 0.5;
+      const baseY = yTop + (yBottom - yTop) * t;
+      const p1: Point = { x: x1, y: baseY - tiltOffset };
+      const p2: Point = { x: x2, y: baseY + tiltOffset };
+      const note = CLASSIC_ROCK_GUITAR_STRINGS[i];
+
+      this.strings.push({
+        id: this.nextId++,
+        p1,
+        p2,
+        length: dist(p1, p2),
+        note,
+        vibration: {
+          amplitude: 10,
+          phase: 0,
+          pluckPos: 0.5,
+          sign: i % 2 === 0 ? 1 : -1,
+          glow: 0.8,
+        },
+        createdAt: nowMs,
+        deleteProgress: 0,
+        deletePoint: null,
+      });
+
+      this.spawnSparks(midpoint(p1, p2), note.hue, 8, 0.55);
+    }
+
+    this.graceUntil = nowMs + 350;
   }
 
   private resetCreation(): void {

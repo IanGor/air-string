@@ -27,6 +27,7 @@ const statusMsg = document.getElementById('status-msg') as HTMLParagraphElement;
 const hintPill = document.getElementById('hint-pill') as HTMLDivElement;
 const countPill = document.getElementById('count-pill') as HTMLDivElement;
 const noteBadge = document.getElementById('note-badge') as HTMLDivElement;
+const guitarBtn = document.getElementById('guitar-btn') as HTMLButtonElement;
 const gameBtn = document.getElementById('game-btn') as HTMLButtonElement;
 const gameLabel = document.getElementById('game-label') as HTMLSpanElement;
 const timbreBtn = document.getElementById('timbre-btn') as HTMLButtonElement;
@@ -135,6 +136,22 @@ function syncHud(): void {
       noteBadge.classList.add('hidden');
     }
   }
+}
+
+function loadSoloGuitar(): void {
+  if (appMode === 'game') {
+    appMode = 'free';
+    rhythmGame.stop();
+    gameBtn.setAttribute('aria-pressed', 'false');
+    gameLabel.textContent = 'AR-Игра';
+  }
+  instrumentMode = 'rock';
+  synth.setMode('rock');
+  timbreLabel.textContent = 'Рок-гитара';
+  controller.loadClassicRockGuitar(viewportWidth, viewportHeight, performance.now());
+  lastPlayedNote = null;
+  lastState = null;
+  syncHud();
 }
 
 function toggleGameMode(): void {
@@ -295,6 +312,7 @@ startBtn.addEventListener('click', () => {
   void startDemo();
 });
 
+guitarBtn.addEventListener('click', loadSoloGuitar);
 gameBtn.addEventListener('click', toggleGameMode);
 songBtn.addEventListener('click', cycleSong);
 timbreBtn.addEventListener('click', toggleTimbre);
@@ -304,7 +322,11 @@ muteBtn.addEventListener('click', toggleMute);
 window.addEventListener('resize', updateCanvasSize);
 window.addEventListener('keydown', (event) => {
   if (event.repeat) return;
-  if (event.code === 'KeyG') {
+  if (event.code === 'KeyS') {
+    if (running) {
+      loadSoloGuitar();
+    }
+  } else if (event.code === 'KeyG') {
     if (running) {
       toggleGameMode();
     }
