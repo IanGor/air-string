@@ -30,6 +30,13 @@ const CLEAR_ALL_HOLD_MS = 1000;
 const CLEAR_ALL_COOLDOWN_MS = 600;
 const FIST_STRING_HIT_RADIUS = 56;
 
+const GAME_PLUCK_COOLDOWN_MS = 150;
+const GAME_MIN_MOVE_DIST = 3;
+const GAME_MAX_MOVE_DIST = 280;
+const GAME_MIN_SLASH_SPEED = 95;
+const GAME_TAP_RADIUS = 54;
+const GAME_TAP_SPEED = 140;
+
 const MAX_SPARKS = 160;
 const MAX_RIPPLES = 24;
 const MAX_TRAIL_POINTS = 9;
@@ -124,6 +131,8 @@ export class StringController {
   private graceUntil = 0;
 
   private prevIndexTips = new Map<string, Point>();
+  private prevPalmCenters = new Map<string, Point>();
+  private prevMiddleTips = new Map<string, Point>();
   private consecutiveFrames = new Map<string, number>();
   private lastPluckByHandString = new Map<string, number>();
 
@@ -178,7 +187,7 @@ export class StringController {
     const safeDt = Math.min(Math.max(dt, 0.001), 0.05);
     const dtMs = safeDt * 1000;
 
-    this.trackHandsAndTrails(hands);
+    this.trackHandsAndTrails(hands, false);
 
     this.updateCreation(hands, dtMs, nowMs, viewportWidth, instrumentMode, onPluck);
     this.updateDeletion(hands, dtMs, nowMs);
@@ -194,6 +203,8 @@ export class StringController {
 
     for (const hand of hands) {
       this.prevIndexTips.set(hand.id, { ...hand.indexTip });
+      this.prevPalmCenters.set(hand.id, { ...hand.palmCenter });
+      this.prevMiddleTips.set(hand.id, { ...hand.middleTip });
     }
 
     this.updateVibrationsAndEffects(safeDt);
@@ -202,6 +213,7 @@ export class StringController {
   public updateGamePlucks(
     hands: TrackedHand[],
     gameStrings: AirString[],
+    hitY: number,
     dt: number,
     nowMs: number,
     viewportWidth: number,
@@ -211,26 +223,147 @@ export class StringController {
 
     this.resetCreation();
     this.resetClearAll();
-    this.trackHandsAndTrails(hands);
+    this.trackHandsAndTrails(hands, true);
 
-    this.checkStringPlucks(hands, gameStrings, safeDt, nowMs, viewportWidth, 'game', onPluck);
+    for (const hand of hands) {
+      if ((this.consecutiveFrames.get(hand.id) ?? 0) < 2) continue;
+
+      const prevPalm = this.prevPalmCenters.get(hand.id);
+      const prevMid = this.prevMiddleTips.get(hand.id);
+      if (!prevPalm || !prevMid) continue;
+
+      const palmDist = dist(prevPalm, hand.palmCenter);
+      const midDist = dist(prevMid, hand.middleTip);
+      const palmSpeed = palmDist / safeDt;
+      const midSpeed = midDist / safeDt;
+
+      const canPalmSlash =
+        palmDist >= GAME_MIN_MOVE_DIST &&
+        palmDist <= GAME_MAX_MOVE_DIST &&
+        palmSpeed >= GAME_MIN_SLASH_SPEED;
+      const canMidSlash =
+        midDist >= GAME_MIN_MOVE_DIST &&
+        midDist <= GAME_MAX_MOVE_DIST &&
+        midSpeed >= GAME_MIN_SLASH_SPEED;
+
+      for (const s of gameStrings) {
+        const key = `game:${hand.id}:${s.id}`;
+        const lastTime = this.lastPluckByHandString.get(key) ?? 0;
+        if (nowMs - lastTime < GAME_PLUCK_COOLDOWN_MS) continue;
+
+        let triggered = false;
+        let hitPoint: Point = { x: s.p1.x, y: hitY };
+        let pluckT = 0.5;
+        let moveX = hand.palmCenter.x - prevPalm.x;
+        let moveY = hand.palmCenter.y - prevPalm.y;
+        let speed = palmSpeed;
+
+        // 1. Whole-hand slash across string (palm or middle fingertip)
+        if (canPalmSlash) {
+          const hit = segmentsIntersect(prevPalm, hand.palmCenter, s.p1, s.p2);
+          if (hit.hit) {
+            triggered = true;
+            hitPoint = hit.point;
+            pluckT = hit.t;
+            moveX = hand.palmCenter.x - prevPalm.x;
+            moveY = hand.palmCenter.y - prevPalm.y;
+            speed = palmSpeed;
+          }
+        }
+        if (!triggered && canMidSlash) {
+          const hit = segmentsIntersect(prevMid, hand.middleTip, s.p1, s.p2);
+          if (hit.hit) {
+            triggered = true;
+            hitPoint = hit.point;
+            pluckT = hit.t;
+            moveX = hand.middleTip.x - prevMid.x;
+            moveY = hand.middleTip.y - prevMid.y;
+            speed = midSpeed;
+          }
+        }
+
+        // 2. Direct target-ring tap (edge-triggered or fast pass-through)
+        if (!triggered) {
+          const ringCenter: Point = { x: s.p1.x, y: hitY };
+          const palmCurrD = dist(hand.palmCenter, ringCenter);
+          const palmPrevD = dist(prevPalm, ringCenter);
+          const midCurrD = dist(hand.middleTip, ringCenter);
+          const midPrevD = dist(prevMid, ringCenter);
+
+          const palmTap =
+            palmCurrD <= GAME_TAP_RADIUS && (palmPrevD > GAME_TAP_RADIUS || palmSpeed >= GAME_TAP_SPEED);
+          const midTap =
+            midCurrD <= GAME_TAP_RADIUS && (midPrevD > GAME_TAP_RADIUS || midSpeed >= GAME_TAP_SPEED);
+
+          if (palmTap || midTap) {
+            triggered = true;
+            hitPoint = { ...ringCenter };
+            pluckT = Math.min(Math.max((hitY - s.p1.y) / Math.max(s.p2.y - s.p1.y, 1), 0.1), 0.9);
+            if (midTap && !palmTap) {
+              moveX = hand.middleTip.x - prevMid.x;
+              moveY = hand.middleTip.y - prevMid.y;
+              speed = Math.max(midSpeed, 420);
+            } else {
+              speed = Math.max(palmSpeed, 420);
+            }
+          }
+        }
+
+        if (!triggered) continue;
+
+        const velocity = Math.min(Math.max(speed / 1200, 0.42), 1.0);
+        const sx = s.p2.x - s.p1.x;
+        const sy = s.p2.y - s.p1.y;
+        const cross = sx * moveY - sy * moveX;
+        const sign = cross >= 0 ? 1 : -1;
+
+        s.vibration = {
+          amplitude: Math.min(s.vibration.amplitude * 0.35 + velocity * 36, 44),
+          phase: 0,
+          pluckPos: Math.min(Math.max(pluckT, 0.06), 0.94),
+          sign,
+          glow: 1.0,
+        };
+
+        this.lastPluckByHandString.set(key, nowMs);
+        this.spawnSparks(hitPoint, s.note.hue, Math.round(10 + velocity * 6), velocity);
+        this.spawnRipple(hitPoint, s.note.hue, 44 + velocity * 44);
+
+        const pan = ((hitPoint.x / Math.max(viewportWidth, 1)) * 2 - 1) * 0.75;
+        onPluck({
+          stringId: s.id,
+          point: hitPoint,
+          freq: s.note.freq,
+          velocity,
+          pluckPos: Math.min(Math.max(pluckT, 0.05), 0.95),
+          pan,
+          noteName: s.note.noteName,
+          hue: s.note.hue,
+        });
+      }
+    }
 
     for (const hand of hands) {
       this.prevIndexTips.set(hand.id, { ...hand.indexTip });
+      this.prevPalmCenters.set(hand.id, { ...hand.palmCenter });
+      this.prevMiddleTips.set(hand.id, { ...hand.middleTip });
     }
 
     this.updateEffectsOnly(safeDt);
   }
 
-  private trackHandsAndTrails(hands: TrackedHand[]): void {
+  private trackHandsAndTrails(hands: TrackedHand[], inGame: boolean): void {
     const seenIds = new Set<string>();
     for (const hand of hands) {
       seenIds.add(hand.id);
       this.consecutiveFrames.set(hand.id, (this.consecutiveFrames.get(hand.id) ?? 0) + 1);
 
-      if (hand.isIndexExtended) {
+      const shouldTrail = inGame || hand.isIndexExtended;
+      const trailPoint = inGame ? hand.palmCenter : hand.indexTip;
+
+      if (shouldTrail) {
         const trail = this.trails.get(hand.id) ?? [];
-        trail.push({ ...hand.indexTip });
+        trail.push({ ...trailPoint });
         if (trail.length > MAX_TRAIL_POINTS) {
           trail.shift();
         }
@@ -250,6 +383,8 @@ export class StringController {
       if (!seenIds.has(id)) {
         this.consecutiveFrames.delete(id);
         this.prevIndexTips.delete(id);
+        this.prevPalmCenters.delete(id);
+        this.prevMiddleTips.delete(id);
         this.trails.delete(id);
       }
     }

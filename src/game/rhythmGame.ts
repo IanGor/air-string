@@ -1,22 +1,104 @@
-import { AR_GAME_LANES } from '../music/scale';
-import type { AirString, FloatingText, GameNote, GameStats, Point } from '../types';
+import type {
+  AirString,
+  FloatingText,
+  GameNote,
+  GameStats,
+  NoteInfo,
+  Point,
+  SongId,
+} from '../types';
 
-const BPM = 104;
-const EIGHTH_SEC = 60 / BPM / 2;
-const TRAVEL_TIME_SEC = 1.65;
-const PERFECT_WINDOW_SEC = 0.125;
-const GOOD_WINDOW_SEC = 0.27;
+const TRAVEL_TIME_SEC = 1.85;
+const PERFECT_WINDOW_SEC = 0.16;
+const GOOD_WINDOW_SEC = 0.34;
+const LEAD_IN_BEATS = 2;
 const LANE_FRACTIONS = [0.18, 0.39, 0.61, 0.82];
 
-// 8-step catchy rock riff patterns (lane indices 0..3)
-const RIFF_PATTERNS: ReadonlyArray<ReadonlyArray<ReadonlyArray<number>>> = [
-  [[0], [], [0], [], [2], [], [1], []],
-  [[0], [], [1], [], [2], [], [3], []],
-  [[3], [], [2], [], [1], [], [0], []],
-  [[0], [], [0], [], [3], [], [2], [1]],
-  [[1], [], [1], [], [2], [], [3], []],
-  [[0], [], [2], [], [3], [], [2], []],
-];
+interface RiffNoteSpec {
+  beat: number;
+  lane: number;
+  freq: number;
+  noteName: string;
+}
+
+interface SongDefinition {
+  id: SongId;
+  title: string;
+  bpm: number;
+  loopBeats: number;
+  lanes: NoteInfo[];
+  notes: RiffNoteSpec[];
+}
+
+const SONGS: Record<SongId, SongDefinition> = {
+  smoke: {
+    id: 'smoke',
+    title: 'Smoke on the Water',
+    bpm: 110,
+    loopBeats: 16,
+    lanes: [
+      { noteName: 'G3', freq: 196.0, hue: 350 },
+      { noteName: 'Bb3', freq: 233.08, hue: 24 },
+      { noteName: 'C4', freq: 261.63, hue: 48 },
+      { noteName: 'Db4', freq: 277.18, hue: 190 },
+    ],
+    notes: [
+      { beat: 0, lane: 0, freq: 196.0, noteName: 'G3' },
+      { beat: 1, lane: 1, freq: 233.08, noteName: 'Bb3' },
+      { beat: 2, lane: 2, freq: 261.63, noteName: 'C4' },
+      { beat: 3.5, lane: 0, freq: 196.0, noteName: 'G3' },
+      { beat: 4.5, lane: 1, freq: 233.08, noteName: 'Bb3' },
+      { beat: 5.5, lane: 3, freq: 277.18, noteName: 'Db4' },
+      { beat: 6, lane: 2, freq: 261.63, noteName: 'C4' },
+      { beat: 8, lane: 0, freq: 196.0, noteName: 'G3' },
+      { beat: 9, lane: 1, freq: 233.08, noteName: 'Bb3' },
+      { beat: 10, lane: 2, freq: 261.63, noteName: 'C4' },
+      { beat: 11.5, lane: 1, freq: 233.08, noteName: 'Bb3' },
+      { beat: 12.5, lane: 0, freq: 196.0, noteName: 'G3' },
+    ],
+  },
+  seven_nation: {
+    id: 'seven_nation',
+    title: 'Seven Nation Army',
+    bpm: 118,
+    loopBeats: 16,
+    lanes: [
+      { noteName: 'B2/C3', freq: 123.47, hue: 350 },
+      { noteName: 'D3', freq: 146.83, hue: 24 },
+      { noteName: 'E3', freq: 164.81, hue: 48 },
+      { noteName: 'G3', freq: 196.0, hue: 190 },
+    ],
+    notes: [
+      // First 8-beat phrase
+      { beat: 0, lane: 2, freq: 164.81, noteName: 'E3' },
+      { beat: 1.5, lane: 2, freq: 164.81, noteName: 'E3' },
+      { beat: 2.0, lane: 3, freq: 196.0, noteName: 'G3' },
+      { beat: 2.75, lane: 2, freq: 164.81, noteName: 'E3' },
+      { beat: 3.5, lane: 1, freq: 146.83, noteName: 'D3' },
+      { beat: 4.0, lane: 0, freq: 130.81, noteName: 'C3' },
+      { beat: 6.0, lane: 0, freq: 123.47, noteName: 'B2' },
+      // Second 8-beat phrase with turnaround
+      { beat: 8, lane: 2, freq: 164.81, noteName: 'E3' },
+      { beat: 9.5, lane: 2, freq: 164.81, noteName: 'E3' },
+      { beat: 10.0, lane: 3, freq: 196.0, noteName: 'G3' },
+      { beat: 10.75, lane: 2, freq: 164.81, noteName: 'E3' },
+      { beat: 11.5, lane: 1, freq: 146.83, noteName: 'D3' },
+      { beat: 12.0, lane: 0, freq: 130.81, noteName: 'C3' },
+      { beat: 13.0, lane: 1, freq: 146.83, noteName: 'D3' },
+      { beat: 13.5, lane: 0, freq: 130.81, noteName: 'C3' },
+      { beat: 14.0, lane: 0, freq: 123.47, noteName: 'B2' },
+    ],
+  },
+};
+
+const SONG_ORDER: SongId[] = ['smoke', 'seven_nation'];
+
+export interface LanePluckResult {
+  judgement: 'perfect' | 'good' | 'none';
+  hue: number;
+  freq: number;
+  noteName: string;
+}
 
 export class RhythmGame {
   public strings: AirString[] = [];
@@ -34,18 +116,44 @@ export class RhythmGame {
     misses: 0,
   };
 
+  private songId: SongId = 'smoke';
   private active = false;
   private songTimeSec = 0;
   private nextNoteId = 1;
   private nextBeatStep = 0;
-  private nextSpawnStep = 4; // Give player 4 eighth-notes of lead-in
+  private nextLoopIndex = 0;
+  private nextSpecIndex = 0;
   private viewportWidth = 1280;
+  private viewportHeight = 720;
+
+  public getSongId(): SongId {
+    return this.songId;
+  }
+
+  public getSongTitle(): string {
+    return SONGS[this.songId].title;
+  }
+
+  public setSong(songId: SongId): void {
+    this.songId = songId;
+    if (this.active) {
+      this.start(this.viewportWidth, this.viewportHeight);
+    }
+  }
+
+  public cycleSong(): SongId {
+    const currentIdx = SONG_ORDER.indexOf(this.songId);
+    const nextId = SONG_ORDER[(currentIdx + 1) % SONG_ORDER.length];
+    this.setSong(nextId);
+    return nextId;
+  }
 
   public start(viewportWidth: number, viewportHeight: number): void {
     this.active = true;
     this.songTimeSec = 0;
     this.nextBeatStep = 0;
-    this.nextSpawnStep = 4;
+    this.nextLoopIndex = 0;
+    this.nextSpecIndex = 0;
     this.notes = [];
     this.popups = [];
     this.laneFlash = [0, 0, 0, 0];
@@ -72,6 +180,7 @@ export class RhythmGame {
 
   public resize(viewportWidth: number, viewportHeight: number): void {
     this.viewportWidth = viewportWidth;
+    this.viewportHeight = viewportHeight;
     this.topY = viewportHeight * 0.08;
     this.hitY = viewportHeight * 0.66;
 
@@ -99,33 +208,32 @@ export class RhythmGame {
     const safeDt = Math.min(Math.max(dt, 0.001), 0.05);
     this.songTimeSec += safeDt;
 
+    const song = SONGS[this.songId];
+    const beatSec = 60 / song.bpm;
+    const eighthSec = beatSec / 2;
+
     // Fire drum beats strictly on eighth-note grid
-    while (this.songTimeSec >= this.nextBeatStep * EIGHTH_SEC) {
+    while (this.songTimeSec >= this.nextBeatStep * eighthSec) {
       onBeat(this.nextBeatStep);
       this.nextBeatStep += 1;
     }
 
-    // Spawn upcoming notes TRAVEL_TIME_SEC before their hit time
-    while (this.nextSpawnStep * EIGHTH_SEC <= this.songTimeSec + TRAVEL_TIME_SEC) {
-      const patternIndex = Math.floor(this.nextSpawnStep / 8) % RIFF_PATTERNS.length;
-      const stepInPattern = this.nextSpawnStep % 8;
-      const lanes = RIFF_PATTERNS[patternIndex][stepInPattern];
-      const hitTimeSec = this.nextSpawnStep * EIGHTH_SEC;
+    // Spawn upcoming notes TRAVEL_TIME_SEC ahead of their exact beat timestamp
+    const horizonSec = this.songTimeSec + TRAVEL_TIME_SEC;
+    while (true) {
+      const spec = song.notes[this.nextSpecIndex];
+      const beatTime = LEAD_IN_BEATS + this.nextLoopIndex * song.loopBeats + spec.beat;
+      const hitTimeSec = beatTime * beatSec;
+      if (hitTimeSec > horizonSec) break;
+
       const spawnTimeSec = hitTimeSec - TRAVEL_TIME_SEC;
+      this.spawnNote(spec, song.lanes[spec.lane].hue, spawnTimeSec, hitTimeSec);
 
-      for (const lane of lanes) {
-        this.spawnNote(lane, spawnTimeSec, hitTimeSec);
+      this.nextSpecIndex += 1;
+      if (this.nextSpecIndex >= song.notes.length) {
+        this.nextSpecIndex = 0;
+        this.nextLoopIndex += 1;
       }
-
-      // Add occasional power double-hit on downbeats once combo heats up
-      if (this.stats.combo >= 10 && stepInPattern === 0 && lanes.length === 1) {
-        const partner = lanes[0] < 2 ? 3 : 0;
-        if (partner !== lanes[0]) {
-          this.spawnNote(partner, spawnTimeSec, hitTimeSec);
-        }
-      }
-
-      this.nextSpawnStep += 1;
     }
 
     // Move notes and detect misses
@@ -145,7 +253,7 @@ export class RhythmGame {
         this.stats.misses += 1;
         this.stats.combo = 0;
         this.stats.multiplier = 1;
-        this.spawnPopup(this.getLaneX(note.lane), this.hitY - 22, 'MISS', '#fb7185', 0.95);
+        this.spawnPopup(this.getLaneX(note.lane), this.hitY - 24, 'MISS', '#fb7185', 0.95);
         this.notes.splice(i, 1);
       }
     }
@@ -177,12 +285,16 @@ export class RhythmGame {
     }
   }
 
-  public handleLanePluck(
-    laneIndex: number,
-    hitPoint: Point,
-  ): { judgement: 'perfect' | 'good' | 'none'; hue: number } {
+  public handleLanePluck(laneIndex: number, hitPoint: Point): LanePluckResult {
+    const song = SONGS[this.songId];
+    const defaultLane = song.lanes[laneIndex] ?? song.lanes[0];
     if (laneIndex < 0 || laneIndex >= this.strings.length) {
-      return { judgement: 'none', hue: 190 };
+      return {
+        judgement: 'none',
+        hue: defaultLane.hue,
+        freq: defaultLane.freq,
+        noteName: defaultLane.noteName,
+      };
     }
 
     this.laneFlash[laneIndex] = 1.0;
@@ -200,12 +312,17 @@ export class RhythmGame {
     }
 
     const popupX = this.getLaneX(laneIndex);
-    const popupY = Math.min(Math.max(hitPoint.y - 24, this.topY + 40), this.hitY - 22);
+    const popupY = Math.min(Math.max(hitPoint.y - 24, this.topY + 40), this.hitY - 24);
 
     if (!bestNote) {
       this.stats.combo = 0;
       this.stats.multiplier = 1;
-      return { judgement: 'none', hue: AR_GAME_LANES[laneIndex].hue };
+      return {
+        judgement: 'none',
+        hue: defaultLane.hue,
+        freq: defaultLane.freq,
+        noteName: defaultLane.noteName,
+      };
     }
 
     bestNote.status = 'hit';
@@ -219,23 +336,35 @@ export class RhythmGame {
     if (bestDelta <= PERFECT_WINDOW_SEC) {
       this.stats.score += 100 * this.stats.multiplier;
       this.spawnPopup(popupX, popupY, 'PERFECT!', '#5eead4', 1.15);
-      return { judgement: 'perfect', hue: 172 };
+      return {
+        judgement: 'perfect',
+        hue: 172,
+        freq: bestNote.freq,
+        noteName: bestNote.noteName,
+      };
     }
 
     this.stats.score += 50 * this.stats.multiplier;
     this.spawnPopup(popupX, popupY, 'GOOD', '#fde047', 1.0);
-    return { judgement: 'good', hue: 48 };
+    return {
+      judgement: 'good',
+      hue: 48,
+      freq: bestNote.freq,
+      noteName: bestNote.noteName,
+    };
   }
 
   private buildLanes(viewportWidth: number, viewportHeight: number): void {
     this.viewportWidth = viewportWidth;
+    this.viewportHeight = viewportHeight;
     this.topY = viewportHeight * 0.08;
     this.hitY = viewportHeight * 0.66;
 
     const y1 = viewportHeight * 0.15;
     const y2 = viewportHeight * 0.86;
+    const lanes = SONGS[this.songId].lanes;
 
-    this.strings = AR_GAME_LANES.map((note, idx) => {
+    this.strings = lanes.map((note, idx) => {
       const x = viewportWidth * LANE_FRACTIONS[idx];
       return {
         id: idx,
@@ -257,16 +386,16 @@ export class RhythmGame {
     });
   }
 
-  private spawnNote(lane: number, spawnTimeSec: number, hitTimeSec: number): void {
-    const noteInfo = AR_GAME_LANES[lane];
+  private spawnNote(spec: RiffNoteSpec, hue: number, spawnTimeSec: number, hitTimeSec: number): void {
     this.notes.push({
       id: this.nextNoteId++,
-      lane,
+      lane: spec.lane,
       spawnTimeSec,
       hitTimeSec,
       y: this.topY,
-      hue: noteInfo.hue,
-      noteName: noteInfo.noteName,
+      hue,
+      freq: spec.freq,
+      noteName: spec.noteName,
       status: 'active',
     });
   }

@@ -14,6 +14,7 @@ export interface TrackedHand {
   id: string;
   handedness: string;
   indexTip: Point;
+  middleTip: Point;
   thumbTip: Point;
   pinchPoint: Point;
   palmCenter: Point;
@@ -31,6 +32,7 @@ export interface NoteInfo {
 
 export type InstrumentMode = 'rock' | 'harp';
 export type AppMode = 'free' | 'game';
+export type SongId = 'smoke' | 'seven_nation';
 
 export type CreationPhase = 'idle' | 'arming' | 'armed' | 'stretching';
 
@@ -108,6 +110,7 @@ export interface GameNote {
   hitTimeSec: number;
   y: number;
   hue: number;
+  freq: number;
   noteName: string;
   status: 'active' | 'hit' | 'missed';
 }

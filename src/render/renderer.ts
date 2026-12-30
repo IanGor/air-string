@@ -364,7 +364,7 @@ function drawGameOverlay(
     const s = game.strings[i];
     const x = s.p1.x;
     const flash = game.laneFlash[i] ?? 0;
-    const r = 28 + flash * 8;
+    const r = 34 + flash * 8;
 
     ctx.save();
     ctx.beginPath();
@@ -496,9 +496,33 @@ function drawRipples(ctx: CanvasRenderingContext2D, ripples: RippleEffect[]): vo
   ctx.restore();
 }
 
-function drawHands(ctx: CanvasRenderingContext2D, hands: TrackedHand[], hasStrings: boolean): void {
+function drawHands(
+  ctx: CanvasRenderingContext2D,
+  hands: TrackedHand[],
+  hasStrings: boolean,
+  inGame: boolean,
+): void {
   for (const hand of hands) {
     ctx.save();
+    if (inGame) {
+      ctx.beginPath();
+      ctx.arc(hand.palmCenter.x, hand.palmCenter.y, 22, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(251, 146, 60, 0.16)';
+      ctx.fill();
+      ctx.lineWidth = 2.6;
+      ctx.strokeStyle = '#fdba74';
+      ctx.shadowColor = '#fb923c';
+      ctx.shadowBlur = 16;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(hand.palmCenter.x, hand.palmCenter.y, 4, 0, Math.PI * 2);
+      ctx.fillStyle = '#fff7ed';
+      ctx.fill();
+      ctx.restore();
+      continue;
+    }
+
     if (hand.isFist) {
       ctx.beginPath();
       ctx.arc(hand.palmCenter.x, hand.palmCenter.y, 18, 0, Math.PI * 2);
@@ -593,7 +617,7 @@ export function render(
   drawRipples(ctx, ripples);
   drawSparks(ctx, sparks);
   drawTrails(ctx, trails);
-  drawHands(ctx, hands, visibleStrings.length > 0);
+  drawHands(ctx, hands, visibleStrings.length > 0, game !== null);
   if (!game) {
     drawClearAllOverlay(ctx, clearAll);
   }

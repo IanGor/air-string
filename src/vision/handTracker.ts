@@ -30,6 +30,7 @@ function ema(prev: Point | undefined, next: Point, alpha: number): Point {
 
 interface SmoothedPoints {
   indexTip: Point;
+  middleTip: Point;
   pinchPoint: Point;
   palmCenter: Point;
 }
@@ -127,15 +128,16 @@ export class HandTracker {
       }
       this.pinchStates.set(id, isPinching);
 
-      // Index fingertip must be clearly extended to pluck strings
+      // Index fingertip must be reasonably extended to pluck strings in free mode
       const isIndexExtended =
         !isPinching &&
         !isFist &&
-        dist(indexTipRaw, wrist) > dist(indexPipRaw, wrist) * 1.15 &&
-        dist(indexTipRaw, indexMcpRaw) > handScale * 0.52;
+        dist(indexTipRaw, wrist) > dist(indexPipRaw, wrist) * 1.07 &&
+        dist(indexTipRaw, indexMcpRaw) > handScale * 0.45;
 
       const thumbTip = landmarks[4];
       const rawIndexTip = landmarks[8];
+      const rawMiddleTip = landmarks[12];
       const rawPinchPoint: Point = {
         x: (thumbTip.x + rawIndexTip.x) * 0.5,
         y: (thumbTip.y + rawIndexTip.y) * 0.5,
@@ -148,6 +150,7 @@ export class HandTracker {
       const prevSmooth = this.smoothedPoints.get(id);
       const smoothed: SmoothedPoints = {
         indexTip: ema(prevSmooth?.indexTip, rawIndexTip, EMA_ALPHA),
+        middleTip: ema(prevSmooth?.middleTip, rawMiddleTip, EMA_ALPHA),
         pinchPoint: ema(prevSmooth?.pinchPoint, rawPinchPoint, EMA_ALPHA),
         palmCenter: ema(prevSmooth?.palmCenter, rawPalmCenter, EMA_ALPHA),
       };
@@ -157,6 +160,7 @@ export class HandTracker {
         id,
         handedness: rawHandedness,
         indexTip: smoothed.indexTip,
+        middleTip: smoothed.middleTip,
         thumbTip,
         pinchPoint: smoothed.pinchPoint,
         palmCenter: smoothed.palmCenter,

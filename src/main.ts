@@ -13,7 +13,7 @@ const HINT_BY_STATE: Record<AppState, string> = {
   ready: 'Играй указательным пальцем · Кулак на струне — убрать · Два кулака — убрать все',
   deleting: 'Держи кулак, чтобы убрать струну…',
   clearing_all: 'Держи два кулака, чтобы убрать все струны…',
-  game: 'Бей указательными пальцами по струнам, когда нота входит в кольцо!',
+  game: 'Бей всей ладонью по струнам или прямо по кольцам в такт!',
 };
 
 const video = document.getElementById('webcam') as HTMLVideoElement;
@@ -36,6 +36,8 @@ const muteBtn = document.getElementById('mute-btn') as HTMLButtonElement;
 const muteLabel = document.getElementById('mute-label') as HTMLSpanElement;
 
 const gameHud = document.getElementById('game-hud') as HTMLDivElement;
+const songBtn = document.getElementById('song-btn') as HTMLButtonElement;
+const songLabel = document.getElementById('song-label') as HTMLSpanElement;
 const statScore = document.getElementById('stat-score') as HTMLSpanElement;
 const statCombo = document.getElementById('stat-combo') as HTMLSpanElement;
 const statAcc = document.getElementById('stat-acc') as HTMLSpanElement;
@@ -93,6 +95,7 @@ function syncHud(): void {
 
   gameHud.classList.toggle('hidden', !inGame);
   if (inGame) {
+    songLabel.textContent = rhythmGame.getSongTitle();
     const s = rhythmGame.stats;
     statScore.textContent = String(s.score);
     statCombo.innerHTML = `${s.combo} <small id="stat-mult">x${s.multiplier}</small>`;
@@ -150,6 +153,14 @@ function toggleGameMode(): void {
   syncHud();
 }
 
+function cycleSong(): void {
+  if (appMode !== 'game') return;
+  rhythmGame.cycleSong();
+  songLabel.textContent = rhythmGame.getSongTitle();
+  lastPlayedNote = null;
+  syncHud();
+}
+
 function toggleTimbre(): void {
   instrumentMode = instrumentMode === 'rock' ? 'harp' : 'rock';
   synth.setMode(instrumentMode);
@@ -191,18 +202,19 @@ function frame(nowMs: number): void {
     controller.updateGamePlucks(
       latestHands,
       rhythmGame.strings,
+      rhythmGame.hitY,
       dt,
       nowMs,
       viewportWidth,
       (event) => {
-        lastPlayedNote = { noteName: event.noteName, hue: event.hue };
         const result = rhythmGame.handleLanePluck(event.stringId, event.point);
+        lastPlayedNote = { noteName: result.noteName, hue: result.hue };
         if (result.judgement === 'perfect') {
           controller.spawnBurst(event.point, result.hue, 18, 1.0);
         } else if (result.judgement === 'good') {
           controller.spawnBurst(event.point, result.hue, 12, 0.8);
         }
-        synth.pluck(event.freq, event.velocity, event.pluckPos, event.pan);
+        synth.pluck(result.freq, event.velocity, event.pluckPos, event.pan);
       },
     );
   } else {
@@ -284,6 +296,7 @@ startBtn.addEventListener('click', () => {
 });
 
 gameBtn.addEventListener('click', toggleGameMode);
+songBtn.addEventListener('click', cycleSong);
 timbreBtn.addEventListener('click', toggleTimbre);
 clearBtn.addEventListener('click', clearAllStrings);
 muteBtn.addEventListener('click', toggleMute);
@@ -294,6 +307,10 @@ window.addEventListener('keydown', (event) => {
   if (event.code === 'KeyG') {
     if (running) {
       toggleGameMode();
+    }
+  } else if (event.code === 'KeyR') {
+    if (running && appMode === 'game') {
+      cycleSong();
     }
   } else if (event.code === 'KeyT') {
     toggleTimbre();
