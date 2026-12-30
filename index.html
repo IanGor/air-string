@@ -17,14 +17,15 @@
           <span>Air String</span>
         </div>
         <div id="hint-pill" class="hint-pill">
-          Сведи пальцы обеих рук в щипок и разведи в стороны
+          Сведи два щипка рядом до вспышки узла и разведи руки
         </div>
       </header>
 
       <div class="hud hud-top-right">
-        <div id="note-badge" class="note-badge hidden" title="Текущая нота">—</div>
-        <button id="clear-btn" class="hud-btn" type="button" disabled title="Убрать струну (C или Space)">
-          Убрать струну <kbd>C</kbd>
+        <div id="count-pill" class="count-pill hidden" title="Количество струн">Струн: 0</div>
+        <div id="note-badge" class="note-badge hidden" title="Последняя нота">—</div>
+        <button id="clear-btn" class="hud-btn" type="button" disabled title="Убрать все струны (C или Space)">
+          Убрать все <kbd>C</kbd>
         </button>
         <button id="mute-btn" class="hud-btn" type="button" aria-pressed="false" title="Включить или выключить звук (M)">
           <span id="mute-label">Звук вкл</span> <kbd>M</kbd>
@@ -36,12 +37,12 @@
           <div class="overlay-kicker">Web AR Tech Demo</div>
           <h1>Air String</h1>
           <p class="overlay-lead">
-            Натяни светящуюся струну прямо в воздухе жестом обеих рук и играй на ней кончиком указательного пальца.
+            Натягивай сколько угодно светящихся струн прямо в воздухе и играй на них вытянутым указательным пальцем.
           </p>
           <ol class="steps">
-            <li><span>1</span>Сведи большой и указательный пальцы на обеих руках</li>
-            <li><span>2</span>Разведи руки в стороны и отпусти — струна повиснет в воздухе</li>
-            <li><span>3</span>Проведи указательным пальцем сквозь струну, чтобы извлечь звук</li>
+            <li><span>1</span>Сведи два щипка рядом до вспышки узла и разведи руки — можно повесить сколько угодно струн</li>
+            <li><span>2</span>Играй вытянутым указательным пальцем</li>
+            <li><span>3</span>Кулак на струне (0.7 сек) — убрать одну струну; два кулака (1 сек) — убрать все</li>
           </ol>
           <button id="start-btn" class="start-btn" type="button">
             Запустить камеру

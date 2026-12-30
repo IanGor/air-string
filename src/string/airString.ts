@@ -2,17 +2,33 @@ import { mapLengthToNote } from '../music/scale';
 import type {
   AirString,
   AppState,
-  DraftString,
+  ClearAllState,
+  CreationPhase,
+  CreationPreview,
+  NoteInfo,
   PluckEvent,
   Point,
   SparkParticle,
   TrackedHand,
 } from '../types';
 
-const MIN_STRING_LENGTH = 90;
-const PLUCK_COOLDOWN_MS = 140;
-const CREATION_GRACE_MS = 320;
-const MAX_SPARKS = 80;
+const ARM_HOLD_MS = 150;
+const STRETCH_START_LENGTH = 135;
+const MIN_COMMIT_LENGTH = 140;
+const PINCH_DROP_TOLERANCE_MS = 90;
+const CREATION_GRACE_MS = 380;
+
+const PLUCK_COOLDOWN_MS = 160;
+const MIN_MOVE_DIST = 4;
+const MAX_MOVE_DIST = 240;
+const MIN_PLUCK_SPEED = 180;
+
+const SINGLE_DELETE_HOLD_MS = 700;
+const CLEAR_ALL_HOLD_MS = 1000;
+const CLEAR_ALL_COOLDOWN_MS = 600;
+const FIST_STRING_HIT_RADIUS = 56;
+
+const MAX_SPARKS = 140;
 
 interface SegmentHit {
   hit: boolean;
@@ -28,6 +44,29 @@ function midpoint(a: Point, b: Point): Point {
   return { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 };
 }
 
+function lerpPoint(a: Point, b: Point, t: number): Point {
+  return {
+    x: a.x + (b.x - a.x) * t,
+    y: a.y + (b.y - a.y) * t,
+  };
+}
+
+export function closestPointOnSegment(
+  p: Point,
+  a: Point,
+  b: Point,
+): { point: Point; dist: number; t: number } {
+  const abx = b.x - a.x;
+  const aby = b.y - a.y;
+  const lenSq = abx * abx + aby * aby;
+  if (lenSq < 1e-6) {
+    return { point: { ...a }, dist: dist(p, a), t: 0 };
+  }
+  const t = Math.min(Math.max(((p.x - a.x) * abx + (p.y - a.y) * aby) / lenSq, 0), 1);
+  const point = { x: a.x + abx * t, y: a.y + aby * t };
+  return { point, dist: dist(p, point), t };
+}
+
 export function segmentsIntersect(a1: Point, a2: Point, b1: Point, b2: Point): SegmentHit {
   const rx = a2.x - a1.x;
   const ry = a2.y - a1.y;
@@ -41,8 +80,8 @@ export function segmentsIntersect(a1: Point, a2: Point, b1: Point, b2: Point): S
 
   const qpx = b1.x - a1.x;
   const qpy = b1.y - a1.y;
-  const u = (qpx * sy - qpy * sx) / denom; // along finger segment a1 -> a2
-  const t = (qpx * ry - qpy * rx) / denom; // along string segment b1 -> b2
+  const u = (qpx * sy - qpy * sx) / denom;
+  const t = (qpx * ry - qpy * rx) / denom;
 
   if (u >= 0 && u <= 1 && t >= 0 && t <= 1) {
     return {
@@ -58,26 +97,63 @@ export function segmentsIntersect(a1: Point, a2: Point, b1: Point, b2: Point): S
   return { hit: false, t: 0, point: { x: 0, y: 0 } };
 }
 
+interface StretchSnapshot {
+  p1: Point;
+  p2: Point;
+  length: number;
+  note: NoteInfo;
+}
+
 export class StringController {
-  public draft: DraftString | null = null;
-  public active: AirString | null = null;
+  public strings: AirString[] = [];
+  public preview: CreationPreview | null = null;
+  public clearAll: ClearAllState = { active: false, progress: 0, center: { x: 0, y: 0 } };
   public sparks: SparkParticle[] = [];
 
-  private prevIndexTips = new Map<string, Point>();
-  private lastPluckByHand = new Map<string, number>();
+  private nextId = 1;
+  private creationPhase: CreationPhase = 'idle';
+  private armElapsedMs = 0;
+  private pinchDroppedMs = 0;
+  private lastStretch: StretchSnapshot | null = null;
   private graceUntil = 0;
 
+  private prevIndexTips = new Map<string, Point>();
+  private consecutiveFrames = new Map<string, number>();
+  private lastPluckByHandString = new Map<string, number>();
+
+  private clearAllElapsedMs = 0;
+  private clearAllCooldownUntil = 0;
+
   public getState(): AppState {
-    if (this.draft) return 'stretching';
-    if (this.active) return 'ready';
-    return 'idle';
+    if (this.clearAll.active) return 'clearing_all';
+    if (this.strings.some((s) => s.deleteProgress > 0.02)) return 'deleting';
+    if (this.creationPhase === 'stretching') return 'stretching';
+    if (this.creationPhase === 'armed') return 'armed';
+    if (this.creationPhase === 'arming') return 'arming';
+    return this.strings.length > 0 ? 'ready' : 'idle';
   }
 
-  public clear(): void {
-    this.draft = null;
-    this.active = null;
-    this.sparks = [];
-    this.lastPluckByHand.clear();
+  public clearAllStrings(): void {
+    for (const s of this.strings) {
+      this.spawnSparksAlongString(s, 355, 10);
+    }
+    this.strings = [];
+    this.resetCreation();
+    this.resetClearAll();
+    this.lastPluckByHandString.clear();
+  }
+
+  private resetCreation(): void {
+    this.creationPhase = 'idle';
+    this.armElapsedMs = 0;
+    this.pinchDroppedMs = 0;
+    this.lastStretch = null;
+    this.preview = null;
+  }
+
+  private resetClearAll(): void {
+    this.clearAllElapsedMs = 0;
+    this.clearAll = { active: false, progress: 0, center: this.clearAll.center };
   }
 
   public update(
@@ -88,125 +164,372 @@ export class StringController {
     onPluck: (event: PluckEvent) => void,
   ): void {
     const safeDt = Math.min(Math.max(dt, 0.001), 0.05);
-    const pinchingHands = hands.filter((hand) => hand.isPinching);
+    const dtMs = safeDt * 1000;
 
-    if (pinchingHands.length >= 2) {
-      const h1 = pinchingHands[0];
-      const h2 = pinchingHands[1];
-      const p1 = h1.pinchPoint.x <= h2.pinchPoint.x ? h1.pinchPoint : h2.pinchPoint;
-      const p2 = h1.pinchPoint.x <= h2.pinchPoint.x ? h2.pinchPoint : h1.pinchPoint;
-      const length = dist(p1, p2);
-      const note = mapLengthToNote(length, viewportWidth);
-      this.draft = {
-        p1: { ...p1 },
-        p2: { ...p2 },
-        length,
-        note,
-      };
-    } else if (this.draft) {
-      if (this.draft.length >= MIN_STRING_LENGTH) {
-        const mid = midpoint(this.draft.p1, this.draft.p2);
-        const pan = ((mid.x / Math.max(viewportWidth, 1)) * 2 - 1) * 0.7;
-
-        this.active = {
-          p1: { ...this.draft.p1 },
-          p2: { ...this.draft.p2 },
-          length: this.draft.length,
-          note: this.draft.note,
-          vibration: {
-            amplitude: 16,
-            phase: 0,
-            pluckPos: 0.5,
-            sign: 1,
-            glow: 0.85,
-          },
-          createdAt: nowMs,
-        };
-        this.graceUntil = nowMs + CREATION_GRACE_MS;
-        this.spawnSparks(mid, this.draft.note.hue, 12, 0.7);
-        onPluck({
-          freq: this.draft.note.freq,
-          velocity: 0.35,
-          pluckPos: 0.5,
-          pan,
-        });
+    // Update per-hand consecutive frame counts for teleport/entry protection
+    const seenIds = new Set<string>();
+    for (const hand of hands) {
+      seenIds.add(hand.id);
+      this.consecutiveFrames.set(hand.id, (this.consecutiveFrames.get(hand.id) ?? 0) + 1);
+    }
+    for (const id of Array.from(this.consecutiveFrames.keys())) {
+      if (!seenIds.has(id)) {
+        this.consecutiveFrames.delete(id);
+        this.prevIndexTips.delete(id);
       }
-      this.draft = null;
     }
 
-    // Check index fingertip crossings against active string
-    if (this.active && !this.draft && nowMs >= this.graceUntil) {
-      const sx = this.active.p2.x - this.active.p1.x;
-      const sy = this.active.p2.y - this.active.p1.y;
+    this.updateCreation(hands, dtMs, nowMs, viewportWidth, onPluck);
+    this.updateDeletion(hands, dtMs, nowMs);
+    this.updatePlucking(hands, safeDt, nowMs, viewportWidth, onPluck);
 
-      for (const hand of hands) {
-        if (hand.isPinching) continue;
-        const prev = this.prevIndexTips.get(hand.id);
-        if (!prev) continue;
+    // Save current index fingertips for next frame
+    for (const hand of hands) {
+      this.prevIndexTips.set(hand.id, { ...hand.indexTip });
+    }
 
-        const lastTime = this.lastPluckByHand.get(hand.id) ?? 0;
+    this.updateVibrationsAndSparks(safeDt);
+  }
+
+  private updateCreation(
+    hands: TrackedHand[],
+    dtMs: number,
+    nowMs: number,
+    viewportWidth: number,
+    onPluck: (event: PluckEvent) => void,
+  ): void {
+    const pinchingHands = hands.filter((hand) => hand.isPinching);
+    const hasTwoPinches = pinchingHands.length >= 2;
+    const armThresholdPx = Math.min(Math.max(viewportWidth * 0.13, 95), 170);
+
+    let p1: Point | null = null;
+    let p2: Point | null = null;
+    let length = 0;
+    let mid: Point = { x: 0, y: 0 };
+
+    if (hasTwoPinches) {
+      const h1 = pinchingHands[0];
+      const h2 = pinchingHands[1];
+      p1 = h1.pinchPoint.x <= h2.pinchPoint.x ? h1.pinchPoint : h2.pinchPoint;
+      p2 = h1.pinchPoint.x <= h2.pinchPoint.x ? h2.pinchPoint : h1.pinchPoint;
+      length = dist(p1, p2);
+      mid = midpoint(p1, p2);
+    }
+
+    switch (this.creationPhase) {
+      case 'idle': {
+        this.preview = null;
+        if (hasTwoPinches && p1 && p2 && length <= armThresholdPx) {
+          this.creationPhase = 'arming';
+          this.armElapsedMs = dtMs;
+          this.preview = {
+            phase: 'arming',
+            p1: { ...p1 },
+            p2: { ...p2 },
+            midpoint: mid,
+            armProgress: Math.min(this.armElapsedMs / ARM_HOLD_MS, 1),
+            length,
+            note: null,
+          };
+        }
+        break;
+      }
+
+      case 'arming': {
+        if (!hasTwoPinches || !p1 || !p2 || length > armThresholdPx * 1.35) {
+          this.resetCreation();
+          break;
+        }
+        this.armElapsedMs += dtMs;
+        const armProgress = Math.min(this.armElapsedMs / ARM_HOLD_MS, 1);
+        if (armProgress >= 1) {
+          this.creationPhase = 'armed';
+          this.pinchDroppedMs = 0;
+          this.spawnSparks(mid, 174, 8, 0.45);
+          this.preview = {
+            phase: 'armed',
+            p1: { ...p1 },
+            p2: { ...p2 },
+            midpoint: mid,
+            armProgress: 1,
+            length,
+            note: null,
+          };
+        } else {
+          this.preview = {
+            phase: 'arming',
+            p1: { ...p1 },
+            p2: { ...p2 },
+            midpoint: mid,
+            armProgress,
+            length,
+            note: null,
+          };
+        }
+        break;
+      }
+
+      case 'armed': {
+        if (!hasTwoPinches || !p1 || !p2) {
+          this.pinchDroppedMs += dtMs;
+          if (this.pinchDroppedMs > PINCH_DROP_TOLERANCE_MS) {
+            this.resetCreation();
+          }
+          break;
+        }
+        this.pinchDroppedMs = 0;
+
+        if (length >= STRETCH_START_LENGTH) {
+          const note = mapLengthToNote(length, viewportWidth);
+          this.creationPhase = 'stretching';
+          this.lastStretch = {
+            p1: { ...p1 },
+            p2: { ...p2 },
+            length,
+            note,
+          };
+          this.preview = {
+            phase: 'stretching',
+            p1: { ...p1 },
+            p2: { ...p2 },
+            midpoint: mid,
+            armProgress: 1,
+            length,
+            note,
+          };
+        } else {
+          this.preview = {
+            phase: 'armed',
+            p1: { ...p1 },
+            p2: { ...p2 },
+            midpoint: mid,
+            armProgress: 1,
+            length,
+            note: null,
+          };
+        }
+        break;
+      }
+
+      case 'stretching': {
+        if (hasTwoPinches && p1 && p2) {
+          this.pinchDroppedMs = 0;
+          const note = mapLengthToNote(length, viewportWidth);
+          this.lastStretch = {
+            p1: { ...p1 },
+            p2: { ...p2 },
+            length,
+            note,
+          };
+          this.preview = {
+            phase: 'stretching',
+            p1: { ...p1 },
+            p2: { ...p2 },
+            midpoint: mid,
+            armProgress: 1,
+            length,
+            note,
+          };
+        } else {
+          this.pinchDroppedMs += dtMs;
+          if (this.pinchDroppedMs >= PINCH_DROP_TOLERANCE_MS) {
+            if (this.lastStretch && this.lastStretch.length >= MIN_COMMIT_LENGTH) {
+              const s = this.lastStretch;
+              const strMid = midpoint(s.p1, s.p2);
+              const pan = ((strMid.x / Math.max(viewportWidth, 1)) * 2 - 1) * 0.7;
+
+              const newString: AirString = {
+                id: this.nextId++,
+                p1: { ...s.p1 },
+                p2: { ...s.p2 },
+                length: s.length,
+                note: s.note,
+                vibration: {
+                  amplitude: 16,
+                  phase: 0,
+                  pluckPos: 0.5,
+                  sign: 1,
+                  glow: 0.9,
+                },
+                createdAt: nowMs,
+                deleteProgress: 0,
+                deletePoint: null,
+              };
+              this.strings.push(newString);
+              this.graceUntil = nowMs + CREATION_GRACE_MS;
+              this.spawnSparks(strMid, s.note.hue, 14, 0.75);
+              onPluck({
+                freq: s.note.freq,
+                velocity: 0.34,
+                pluckPos: 0.5,
+                pan,
+                noteName: s.note.noteName,
+                hue: s.note.hue,
+              });
+            }
+            this.resetCreation();
+          }
+        }
+        break;
+      }
+    }
+  }
+
+  private updateDeletion(hands: TrackedHand[], dtMs: number, nowMs: number): void {
+    const decayRate = dtMs / 300;
+
+    if (this.creationPhase !== 'idle' || this.strings.length === 0) {
+      this.clearAllElapsedMs = Math.max(0, this.clearAllElapsedMs - dtMs * 2);
+      this.clearAll = { active: false, progress: 0, center: this.clearAll.center };
+      for (const s of this.strings) {
+        s.deleteProgress = Math.max(0, s.deleteProgress - decayRate);
+        if (s.deleteProgress === 0) s.deletePoint = null;
+      }
+      return;
+    }
+
+    const fists = hands.filter((h) => h.isFist);
+
+    if (fists.length >= 2 && nowMs >= this.clearAllCooldownUntil) {
+      this.clearAllElapsedMs += dtMs;
+      const progress = Math.min(this.clearAllElapsedMs / CLEAR_ALL_HOLD_MS, 1);
+      const center = midpoint(fists[0].palmCenter, fists[1].palmCenter);
+      this.clearAll = { active: true, progress, center };
+
+      for (const s of this.strings) {
+        s.deleteProgress = Math.max(0, s.deleteProgress - decayRate);
+        if (s.deleteProgress === 0) s.deletePoint = null;
+      }
+
+      if (progress >= 1) {
+        for (const s of this.strings) {
+          this.spawnSparksAlongString(s, 355, 14);
+        }
+        this.strings = [];
+        this.lastPluckByHandString.clear();
+        this.clearAllElapsedMs = 0;
+        this.clearAll = { active: false, progress: 0, center };
+        this.clearAllCooldownUntil = nowMs + CLEAR_ALL_COOLDOWN_MS;
+      }
+      return;
+    }
+
+    // Decay clear-all progress when not holding two fists
+    this.clearAllElapsedMs = Math.max(0, this.clearAllElapsedMs - dtMs * 2);
+    this.clearAll = { active: false, progress: 0, center: this.clearAll.center };
+
+    let targetString: AirString | null = null;
+    let targetPoint: Point | null = null;
+
+    if (fists.length === 1) {
+      const palm = fists[0].palmCenter;
+      let bestDist = FIST_STRING_HIT_RADIUS;
+      for (const s of this.strings) {
+        const closest = closestPointOnSegment(palm, s.p1, s.p2);
+        if (closest.dist <= bestDist) {
+          bestDist = closest.dist;
+          targetString = s;
+          targetPoint = closest.point;
+        }
+      }
+    }
+
+    for (let i = this.strings.length - 1; i >= 0; i--) {
+      const s = this.strings[i];
+      if (s === targetString && targetPoint) {
+        s.deleteProgress = Math.min(1, s.deleteProgress + dtMs / SINGLE_DELETE_HOLD_MS);
+        s.deletePoint = targetPoint;
+        if (s.deleteProgress >= 1) {
+          this.spawnSparksAlongString(s, 355, 16);
+          this.strings.splice(i, 1);
+        }
+      } else {
+        s.deleteProgress = Math.max(0, s.deleteProgress - decayRate);
+        if (s.deleteProgress === 0) s.deletePoint = null;
+      }
+    }
+  }
+
+  private updatePlucking(
+    hands: TrackedHand[],
+    safeDt: number,
+    nowMs: number,
+    viewportWidth: number,
+    onPluck: (event: PluckEvent) => void,
+  ): void {
+    if (
+      this.creationPhase !== 'idle' ||
+      this.strings.length === 0 ||
+      nowMs < this.graceUntil ||
+      this.clearAll.active
+    ) {
+      return;
+    }
+
+    for (const hand of hands) {
+      if (!hand.isIndexExtended) continue;
+      if ((this.consecutiveFrames.get(hand.id) ?? 0) < 2) continue;
+
+      const prev = this.prevIndexTips.get(hand.id);
+      if (!prev) continue;
+
+      const moveDist = dist(prev, hand.indexTip);
+      if (moveDist < MIN_MOVE_DIST || moveDist > MAX_MOVE_DIST) continue;
+
+      const speedPxPerSec = moveDist / safeDt;
+      if (speedPxPerSec < MIN_PLUCK_SPEED) continue;
+
+      const mx = hand.indexTip.x - prev.x;
+      const my = hand.indexTip.y - prev.y;
+
+      for (const s of this.strings) {
+        const key = `${hand.id}:${s.id}`;
+        const lastTime = this.lastPluckByHandString.get(key) ?? 0;
         if (nowMs - lastTime < PLUCK_COOLDOWN_MS) continue;
 
-        const hit = segmentsIntersect(prev, hand.indexTip, this.active.p1, this.active.p2);
+        const hit = segmentsIntersect(prev, hand.indexTip, s.p1, s.p2);
         if (!hit.hit) continue;
 
-        const speedPxPerSec = dist(prev, hand.indexTip) / safeDt;
         const velocity = Math.min(Math.max(speedPxPerSec / 1450, 0.28), 1.0);
-
-        // Determine bend direction from cross product of string vector and finger motion
-        const mx = hand.indexTip.x - prev.x;
-        const my = hand.indexTip.y - prev.y;
+        const sx = s.p2.x - s.p1.x;
+        const sy = s.p2.y - s.p1.y;
         const cross = sx * my - sy * mx;
         const sign = cross >= 0 ? 1 : -1;
 
-        this.active.vibration = {
-          amplitude: Math.min(this.active.vibration.amplitude * 0.35 + velocity * 34, 42),
+        s.vibration = {
+          amplitude: Math.min(s.vibration.amplitude * 0.35 + velocity * 34, 42),
           phase: 0,
           pluckPos: Math.min(Math.max(hit.t, 0.06), 0.94),
           sign,
           glow: 1.0,
         };
 
-        this.lastPluckByHand.set(hand.id, nowMs);
-        this.spawnSparks(hit.point, this.active.note.hue, Math.round(10 + velocity * 6), velocity);
+        this.lastPluckByHandString.set(key, nowMs);
+        this.spawnSparks(hit.point, s.note.hue, Math.round(10 + velocity * 6), velocity);
 
         const pan = ((hit.point.x / Math.max(viewportWidth, 1)) * 2 - 1) * 0.75;
         onPluck({
-          freq: this.active.note.freq,
+          freq: s.note.freq,
           velocity,
           pluckPos: Math.min(Math.max(hit.t, 0.05), 0.95),
           pan,
+          noteName: s.note.noteName,
+          hue: s.note.hue,
         });
       }
     }
+  }
 
-    // Update tracked index fingertips for next frame
-    const seenIds = new Set<string>();
-    for (const hand of hands) {
-      seenIds.add(hand.id);
-      this.prevIndexTips.set(hand.id, { ...hand.indexTip });
-    }
-    for (const id of Array.from(this.prevIndexTips.keys())) {
-      if (!seenIds.has(id)) {
-        this.prevIndexTips.delete(id);
-      }
-    }
-
-    // Decay active string vibration
-    if (this.active) {
-      const vib = this.active.vibration;
+  private updateVibrationsAndSparks(safeDt: number): void {
+    for (const s of this.strings) {
+      const vib = s.vibration;
       vib.amplitude *= Math.exp(-3.0 * safeDt);
       vib.phase += safeDt * 48;
       vib.glow *= Math.exp(-4.0 * safeDt);
-      if (vib.amplitude < 0.08) {
-        vib.amplitude = 0;
-      }
-      if (vib.glow < 0.01) {
-        vib.glow = 0;
-      }
+      if (vib.amplitude < 0.08) vib.amplitude = 0;
+      if (vib.glow < 0.01) vib.glow = 0;
     }
 
-    // Advance spark particles
     for (let i = this.sparks.length - 1; i >= 0; i--) {
       const p = this.sparks[i];
       p.life += safeDt;
@@ -218,6 +541,13 @@ export class StringController {
       p.y += p.vy * safeDt;
       p.vx *= Math.exp(-3.2 * safeDt);
       p.vy = p.vy * Math.exp(-3.2 * safeDt) + 120 * safeDt;
+    }
+  }
+
+  private spawnSparksAlongString(s: AirString, hue: number, count: number): void {
+    for (let i = 0; i < count; i++) {
+      const t = i / Math.max(count - 1, 1);
+      this.spawnSparks(lerpPoint(s.p1, s.p2, t), hue, 1, 0.65);
     }
   }
 

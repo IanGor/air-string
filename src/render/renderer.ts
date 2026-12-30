@@ -1,7 +1,8 @@
 import type {
   AirString,
+  ClearAllState,
   CoverRect,
-  DraftString,
+  CreationPreview,
   Point,
   SparkParticle,
   TrackedHand,
@@ -41,6 +42,11 @@ export function computeCoverRect(
   };
 }
 
+function lerpHue(from: number, to: number, t: number): number {
+  let delta = ((to - from + 540) % 360) - 180;
+  return (from + delta * t + 360) % 360;
+}
+
 function drawMirroredVideo(
   ctx: CanvasRenderingContext2D,
   video: HTMLVideoElement,
@@ -56,7 +62,6 @@ function drawMirroredVideo(
   ctx.save();
   ctx.translate(canvasWidth, 0);
   ctx.scale(-1, 1);
-  // Mirroring across the canvas center maps offsetX -> canvasWidth - offsetX - drawWidth
   const mirroredX = canvasWidth - coverRect.offsetX - coverRect.drawWidth;
   ctx.drawImage(video, mirroredX, coverRect.offsetY, coverRect.drawWidth, coverRect.drawHeight);
   ctx.restore();
@@ -78,7 +83,13 @@ function drawVignette(ctx: CanvasRenderingContext2D, width: number, height: numb
   ctx.fillRect(0, 0, width, height);
 }
 
-function drawNotePill(ctx: CanvasRenderingContext2D, x: number, y: number, label: string, hue: number): void {
+function drawNotePill(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  label: string,
+  hue: number,
+): void {
   ctx.save();
   ctx.font = '700 13px Inter, system-ui, sans-serif';
   const metrics = ctx.measureText(label);
@@ -87,10 +98,9 @@ function drawNotePill(ctx: CanvasRenderingContext2D, x: number, y: number, label
   const height = 24;
   const rx = x - width * 0.5;
   const ry = y - height * 0.5;
-  const radius = height * 0.5;
 
   ctx.beginPath();
-  ctx.roundRect(rx, ry, width, height, radius);
+  ctx.roundRect(rx, ry, width, height, height * 0.5);
   ctx.fillStyle = 'rgba(10, 14, 24, 0.78)';
   ctx.fill();
   ctx.lineWidth = 1.4;
@@ -137,20 +147,90 @@ function drawAnchor(
   ctx.restore();
 }
 
-function drawDraftString(ctx: CanvasRenderingContext2D, draft: DraftString, nowMs: number): void {
-  const { p1, p2, note, length } = draft;
-  const isLongEnough = length >= 90;
+function drawProgressRing(
+  ctx: CanvasRenderingContext2D,
+  point: Point,
+  radius: number,
+  progress: number,
+  color: string,
+  lineWidth = 4,
+): void {
+  const clamped = Math.min(Math.max(progress, 0), 1);
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(point.x, point.y, radius, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(10, 14, 24, 0.45)';
+  ctx.fill();
+  ctx.lineWidth = lineWidth;
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+  ctx.stroke();
+
+  if (clamped > 0) {
+    ctx.beginPath();
+    ctx.arc(point.x, point.y, radius, -Math.PI * 0.5, -Math.PI * 0.5 + clamped * Math.PI * 2);
+    ctx.strokeStyle = color;
+    ctx.lineCap = 'round';
+    ctx.lineWidth = lineWidth;
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 16;
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawPreview(ctx: CanvasRenderingContext2D, preview: CreationPreview, nowMs: number): void {
+  const pulse = (Math.sin(nowMs * 0.012) + 1) * 0.5;
+
+  if (preview.phase === 'arming') {
+    const r = 24 + pulse * 5;
+    drawProgressRing(ctx, preview.midpoint, r, preview.armProgress, '#5eead4', 3.5);
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(preview.midpoint.x, preview.midpoint.y, 5 + preview.armProgress * 4, 0, Math.PI * 2);
+    ctx.fillStyle = '#ccfbf1';
+    ctx.shadowColor = '#5eead4';
+    ctx.shadowBlur = 16;
+    ctx.fill();
+    ctx.restore();
+    return;
+  }
+
+  if (preview.phase === 'armed') {
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(preview.midpoint.x, preview.midpoint.y, 30 + pulse * 10, 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(94, 234, 212, ${0.42 + pulse * 0.3})`;
+    ctx.lineWidth = 2;
+    ctx.shadowColor = '#5eead4';
+    ctx.shadowBlur = 18;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(preview.midpoint.x, preview.midpoint.y, 13, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(204, 251, 241, 0.95)';
+    ctx.shadowColor = '#5eead4';
+    ctx.shadowBlur = 24;
+    ctx.fill();
+    ctx.restore();
+
+    drawAnchor(ctx, preview.p1, 174, 7, pulse * 0.5);
+    drawAnchor(ctx, preview.p2, 174, 7, pulse * 0.5);
+    return;
+  }
+
+  // stretching phase
+  const { p1, p2, note, length } = preview;
+  const isLongEnough = length >= 140 && note !== null;
   const hue = isLongEnough ? note.hue : 210;
-  const pulse = (Math.sin(nowMs * 0.01) + 1) * 0.5;
 
   ctx.save();
   ctx.beginPath();
   ctx.moveTo(p1.x, p1.y);
   ctx.lineTo(p2.x, p2.y);
   ctx.setLineDash([10, 8]);
-  ctx.lineDashOffset = -(nowMs * 0.04);
+  ctx.lineDashOffset = -(nowMs * 0.045);
   ctx.strokeStyle = isLongEnough
-    ? `hsla(${hue}, 95%, 72%, 0.85)`
+    ? `hsla(${hue}, 95%, 72%, 0.88)`
     : 'rgba(226, 232, 240, 0.45)';
   ctx.lineWidth = isLongEnough ? 3.2 : 2;
   ctx.shadowColor = `hsl(${hue}, 95%, 62%)`;
@@ -161,20 +241,23 @@ function drawDraftString(ctx: CanvasRenderingContext2D, draft: DraftString, nowM
   drawAnchor(ctx, p1, hue, 8, pulse);
   drawAnchor(ctx, p2, hue, 8, pulse);
 
-  if (isLongEnough) {
+  if (isLongEnough && note) {
     const midX = (p1.x + p2.x) * 0.5;
     const midY = (p1.y + p2.y) * 0.5 - 26;
     drawNotePill(ctx, midX, midY, note.noteName, hue);
   }
 }
 
-function drawActiveString(ctx: CanvasRenderingContext2D, active: AirString): void {
-  const { p1, p2, note, vibration } = active;
+function drawActiveString(ctx: CanvasRenderingContext2D, active: AirString, nowMs: number): void {
+  const { p1, p2, note, vibration, deleteProgress, deletePoint } = active;
   const dx = p2.x - p1.x;
   const dy = p2.y - p1.y;
   const len = Math.max(Math.hypot(dx, dy), 1);
   const nx = -dy / len;
   const ny = dx / len;
+
+  const hue = deleteProgress > 0 ? lerpHue(note.hue, 355, Math.min(deleteProgress * 1.2, 1)) : note.hue;
+  const tremor = deleteProgress > 0 ? Math.sin(nowMs * 0.065) * 4.5 * deleteProgress : 0;
 
   const segments = 48;
   const points: Point[] = [];
@@ -189,7 +272,8 @@ function drawActiveString(ctx: CanvasRenderingContext2D, active: AirString): voi
       Math.sin(2 * Math.PI * t) *
       Math.sin(Math.PI * vibration.pluckPos) *
       Math.cos(vibration.phase * 2.0);
-    const displacement = vibration.sign * vibration.amplitude * (harmonic1 + harmonic2);
+    const env = Math.sin(Math.PI * t);
+    const displacement = vibration.sign * vibration.amplitude * (harmonic1 + harmonic2) + tremor * env;
 
     points.push({
       x: baseX + nx * displacement,
@@ -209,43 +293,73 @@ function drawActiveString(ctx: CanvasRenderingContext2D, active: AirString): voi
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
+  const glowBoost = Math.max(vibration.glow, deleteProgress * 0.75);
+
   // Wide outer aura
   tracePath();
-  ctx.strokeStyle = `hsla(${note.hue}, 95%, 64%, ${0.24 + vibration.glow * 0.34})`;
-  ctx.lineWidth = 10 + vibration.glow * 12;
-  ctx.shadowColor = `hsl(${note.hue}, 95%, 60%)`;
-  ctx.shadowBlur = 24 + vibration.glow * 24;
+  ctx.strokeStyle = `hsla(${hue}, 95%, 64%, ${0.24 + glowBoost * 0.34})`;
+  ctx.lineWidth = 10 + glowBoost * 12;
+  ctx.shadowColor = `hsl(${hue}, 95%, 60%)`;
+  ctx.shadowBlur = 24 + glowBoost * 24;
   ctx.stroke();
 
   // Saturated body
   tracePath();
-  ctx.strokeStyle = `hsla(${note.hue}, 95%, 72%, 0.92)`;
-  ctx.lineWidth = 3.6 + vibration.glow * 1.8;
+  ctx.strokeStyle = `hsla(${hue}, 95%, 72%, 0.92)`;
+  ctx.lineWidth = 3.6 + glowBoost * 1.8;
   ctx.shadowBlur = 12;
   ctx.stroke();
 
   // Luminous white core
   tracePath();
-  ctx.strokeStyle = `rgba(255, 255, 255, ${0.85 + vibration.glow * 0.15})`;
+  ctx.strokeStyle = `rgba(255, 255, 255, ${0.85 + glowBoost * 0.15})`;
   ctx.lineWidth = 1.6;
   ctx.shadowBlur = 0;
   ctx.stroke();
   ctx.restore();
 
-  drawAnchor(ctx, p1, note.hue, 7, vibration.glow * 0.8);
-  drawAnchor(ctx, p2, note.hue, 7, vibration.glow * 0.8);
+  drawAnchor(ctx, p1, hue, 7, glowBoost * 0.8);
+  drawAnchor(ctx, p2, hue, 7, glowBoost * 0.8);
 
-  // Midpoint note badge slightly offset away from the string
   const midX = (p1.x + p2.x) * 0.5 + nx * -28;
   const midY = (p1.y + p2.y) * 0.5 + ny * -28;
-  drawNotePill(ctx, midX, midY, note.noteName, note.hue);
+  drawNotePill(ctx, midX, midY, note.noteName, hue);
+
+  if (deleteProgress > 0.02) {
+    const ringPoint = deletePoint ?? { x: (p1.x + p2.x) * 0.5, y: (p1.y + p2.y) * 0.5 };
+    drawProgressRing(ctx, ringPoint, 28, deleteProgress, '#fb7185', 4);
+  }
 }
 
-function drawHands(ctx: CanvasRenderingContext2D, hands: TrackedHand[], hasActiveString: boolean): void {
+function drawClearAllOverlay(ctx: CanvasRenderingContext2D, clearAll: ClearAllState): void {
+  if (!clearAll.active) return;
+
+  drawProgressRing(ctx, clearAll.center, 50, clearAll.progress, '#fb7185', 6);
+  ctx.save();
+  ctx.font = '700 13px Inter, system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#ffe4e6';
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.65)';
+  ctx.shadowBlur = 8;
+  ctx.fillText('Удалить все', clearAll.center.x, clearAll.center.y + 68);
+  ctx.restore();
+}
+
+function drawHands(ctx: CanvasRenderingContext2D, hands: TrackedHand[], hasStrings: boolean): void {
   for (const hand of hands) {
     ctx.save();
-    if (hand.isPinching) {
-      // Pinch anchor ring
+    if (hand.isFist) {
+      ctx.beginPath();
+      ctx.arc(hand.palmCenter.x, hand.palmCenter.y, 18, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(251, 113, 133, 0.16)';
+      ctx.fill();
+      ctx.lineWidth = 2.4;
+      ctx.strokeStyle = '#fb7185';
+      ctx.shadowColor = '#fb7185';
+      ctx.shadowBlur = 14;
+      ctx.stroke();
+    } else if (hand.isPinching) {
       ctx.beginPath();
       ctx.arc(hand.pinchPoint.x, hand.pinchPoint.y, 13, 0, Math.PI * 2);
       ctx.fillStyle = 'rgba(94, 234, 212, 0.18)';
@@ -255,22 +369,27 @@ function drawHands(ctx: CanvasRenderingContext2D, hands: TrackedHand[], hasActiv
       ctx.shadowColor = '#5eead4';
       ctx.shadowBlur = 14;
       ctx.stroke();
-    } else {
-      // Index fingertip indicator used to pluck the string
-      const ringRadius = hasActiveString ? 10 : 7;
+    } else if (hand.isIndexExtended) {
+      const ringRadius = hasStrings ? 10 : 7;
       ctx.beginPath();
       ctx.arc(hand.indexTip.x, hand.indexTip.y, ringRadius, 0, Math.PI * 2);
-      ctx.fillStyle = hasActiveString ? 'rgba(255, 255, 255, 0.16)' : 'rgba(255, 255, 255, 0.08)';
+      ctx.fillStyle = hasStrings ? 'rgba(255, 255, 255, 0.18)' : 'rgba(255, 255, 255, 0.08)';
       ctx.fill();
-      ctx.lineWidth = hasActiveString ? 2 : 1.4;
-      ctx.strokeStyle = hasActiveString ? 'rgba(255, 255, 255, 0.92)' : 'rgba(255, 255, 255, 0.55)';
+      ctx.lineWidth = hasStrings ? 2.2 : 1.5;
+      ctx.strokeStyle = hasStrings ? 'rgba(255, 255, 255, 0.94)' : 'rgba(255, 255, 255, 0.6)';
       ctx.shadowColor = '#ffffff';
-      ctx.shadowBlur = hasActiveString ? 10 : 0;
+      ctx.shadowBlur = hasStrings ? 12 : 0;
       ctx.stroke();
 
       ctx.beginPath();
-      ctx.arc(hand.indexTip.x, hand.indexTip.y, 2.5, 0, Math.PI * 2);
+      ctx.arc(hand.indexTip.x, hand.indexTip.y, 2.6, 0, Math.PI * 2);
       ctx.fillStyle = '#ffffff';
+      ctx.fill();
+    } else {
+      // Dim indicator so the user sees the finger isn't extended to pluck
+      ctx.beginPath();
+      ctx.arc(hand.indexTip.x, hand.indexTip.y, 4, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.28)';
       ctx.fill();
     }
     ctx.restore();
@@ -299,21 +418,23 @@ export function render(
   canvasWidth: number,
   canvasHeight: number,
   hands: TrackedHand[],
-  draft: DraftString | null,
-  active: AirString | null,
+  preview: CreationPreview | null,
+  strings: AirString[],
+  clearAll: ClearAllState,
   sparks: SparkParticle[],
   nowMs: number,
 ): void {
   drawMirroredVideo(ctx, video, coverRect, canvasWidth, canvasHeight);
   drawVignette(ctx, canvasWidth, canvasHeight);
 
-  if (active) {
-    drawActiveString(ctx, active);
+  for (const active of strings) {
+    drawActiveString(ctx, active, nowMs);
   }
-  if (draft) {
-    drawDraftString(ctx, draft, nowMs);
+  if (preview) {
+    drawPreview(ctx, preview, nowMs);
   }
 
   drawSparks(ctx, sparks);
-  drawHands(ctx, hands, active !== null);
+  drawHands(ctx, hands, strings.length > 0);
+  drawClearAllOverlay(ctx, clearAll);
 }

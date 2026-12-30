@@ -16,7 +16,10 @@ export interface TrackedHand {
   indexTip: Point;
   thumbTip: Point;
   pinchPoint: Point;
+  palmCenter: Point;
   isPinching: boolean;
+  isFist: boolean;
+  isIndexExtended: boolean;
   landmarks: Point[];
 }
 
@@ -26,11 +29,16 @@ export interface NoteInfo {
   hue: number;
 }
 
-export interface DraftString {
+export type CreationPhase = 'idle' | 'arming' | 'armed' | 'stretching';
+
+export interface CreationPreview {
+  phase: 'arming' | 'armed' | 'stretching';
   p1: Point;
   p2: Point;
+  midpoint: Point;
+  armProgress: number;
   length: number;
-  note: NoteInfo;
+  note: NoteInfo | null;
 }
 
 export interface StringVibration {
@@ -42,12 +50,21 @@ export interface StringVibration {
 }
 
 export interface AirString {
+  id: number;
   p1: Point;
   p2: Point;
   length: number;
   note: NoteInfo;
   vibration: StringVibration;
   createdAt: number;
+  deleteProgress: number;
+  deletePoint: Point | null;
+}
+
+export interface ClearAllState {
+  active: boolean;
+  progress: number;
+  center: Point;
 }
 
 export interface SparkParticle {
@@ -66,6 +83,15 @@ export interface PluckEvent {
   velocity: number;
   pluckPos: number;
   pan: number;
+  noteName: string;
+  hue: number;
 }
 
-export type AppState = 'idle' | 'stretching' | 'ready';
+export type AppState =
+  | 'idle'
+  | 'arming'
+  | 'armed'
+  | 'stretching'
+  | 'ready'
+  | 'deleting'
+  | 'clearing_all';

@@ -1,13 +1,17 @@
 import { StringSynth } from './audio/stringSynth';
 import { computeCoverRect, render } from './render/renderer';
 import { StringController } from './string/airString';
-import type { AppState, CoverRect, TrackedHand } from './types';
+import type { AppState, CoverRect, NoteInfo, TrackedHand } from './types';
 import { HandTracker } from './vision/handTracker';
 
 const HINT_BY_STATE: Record<AppState, string> = {
-  idle: 'Сведи пальцы обеих рук в щипок и разведи в стороны',
-  stretching: 'Отпусти пальцы, чтобы повесить струну в воздухе',
-  ready: 'Проведи указательным пальцем сквозь струну, чтобы сыграть',
+  idle: 'Сведи два щипка рядом до вспышки узла и разведи руки',
+  arming: 'Удержи щипки вместе до вспышки узла…',
+  armed: 'Узел готов! Разводи руки в стороны',
+  stretching: 'Отпусти пальцы, чтобы повесить струну',
+  ready: 'Играй указательным пальцем · Кулак на струне — убрать · Два кулака — убрать все',
+  deleting: 'Держи кулак, чтобы убрать струну…',
+  clearing_all: 'Держи два кулака, чтобы убрать все струны…',
 };
 
 const video = document.getElementById('webcam') as HTMLVideoElement;
@@ -19,6 +23,7 @@ const startBtn = document.getElementById('start-btn') as HTMLButtonElement;
 const statusMsg = document.getElementById('status-msg') as HTMLParagraphElement;
 
 const hintPill = document.getElementById('hint-pill') as HTMLDivElement;
+const countPill = document.getElementById('count-pill') as HTMLDivElement;
 const noteBadge = document.getElementById('note-badge') as HTMLDivElement;
 const clearBtn = document.getElementById('clear-btn') as HTMLButtonElement;
 const muteBtn = document.getElementById('mute-btn') as HTMLButtonElement;
@@ -39,7 +44,9 @@ let lastVideoTime = -1;
 let latestHands: TrackedHand[] = [];
 let stream: MediaStream | null = null;
 let lastState: AppState | null = null;
+let lastCount = -1;
 let lastNoteLabel = '';
+let lastPlayedNote: Pick<NoteInfo, 'noteName' | 'hue'> | null = null;
 
 function updateCanvasSize(): void {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -62,10 +69,23 @@ function syncHud(): void {
     lastState = state;
     hintPill.textContent = HINT_BY_STATE[state];
     hintPill.dataset.mode = state;
-    clearBtn.disabled = controller.active === null;
   }
 
-  const displayedNote = controller.draft?.note ?? controller.active?.note ?? null;
+  const count = controller.strings.length;
+  if (count !== lastCount) {
+    lastCount = count;
+    clearBtn.disabled = count === 0;
+    if (count > 0) {
+      countPill.textContent = `Струн: ${count}`;
+      countPill.classList.remove('hidden');
+    } else {
+      countPill.classList.add('hidden');
+      lastPlayedNote = null;
+    }
+  }
+
+  const previewNote = controller.preview?.phase === 'stretching' ? controller.preview.note : null;
+  const displayedNote = previewNote ?? (count > 0 ? lastPlayedNote : null);
   const noteText = displayedNote ? displayedNote.noteName : '';
   if (noteText !== lastNoteLabel) {
     lastNoteLabel = noteText;
@@ -77,7 +97,6 @@ function syncHud(): void {
     } else {
       noteBadge.classList.add('hidden');
     }
-    clearBtn.disabled = controller.active === null;
   }
 }
 
@@ -88,8 +107,9 @@ function toggleMute(): void {
   muteLabel.textContent = nextMuted ? 'Без звука' : 'Звук вкл';
 }
 
-function clearString(): void {
-  controller.clear();
+function clearAllStrings(): void {
+  controller.clearAllStrings();
+  lastPlayedNote = null;
   syncHud();
 }
 
@@ -108,6 +128,7 @@ function frame(nowMs: number): void {
   }
 
   controller.update(latestHands, dt, nowMs, viewportWidth, (event) => {
+    lastPlayedNote = { noteName: event.noteName, hue: event.hue };
     synth.pluck(event.freq, event.velocity, event.pluckPos, event.pan);
   });
 
@@ -118,8 +139,9 @@ function frame(nowMs: number): void {
     viewportWidth,
     viewportHeight,
     latestHands,
-    controller.draft,
-    controller.active,
+    controller.preview,
+    controller.strings,
+    controller.clearAll,
     controller.sparks,
     nowMs,
   );
@@ -177,7 +199,7 @@ startBtn.addEventListener('click', () => {
   void startDemo();
 });
 
-clearBtn.addEventListener('click', clearString);
+clearBtn.addEventListener('click', clearAllStrings);
 muteBtn.addEventListener('click', toggleMute);
 
 window.addEventListener('resize', updateCanvasSize);
@@ -186,7 +208,7 @@ window.addEventListener('keydown', (event) => {
   if (event.code === 'KeyC' || event.code === 'Space') {
     if (running) {
       event.preventDefault();
-      clearString();
+      clearAllStrings();
     }
   } else if (event.code === 'KeyM') {
     toggleMute();

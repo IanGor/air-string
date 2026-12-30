@@ -59,7 +59,7 @@ body,
 
 .hud-top-left {
   left: 18px;
-  max-width: min(560px, calc(100vw - 340px));
+  max-width: min(560px, calc(100vw - 440px));
 }
 
 .hud-top-right {
@@ -102,15 +102,43 @@ body,
   transition: border-color 0.25s ease, color 0.25s ease, box-shadow 0.25s ease;
 }
 
+.hint-pill[data-mode="arming"],
+.hint-pill[data-mode="armed"],
 .hint-pill[data-mode="stretching"] {
   color: #f8fafc;
   border-color: rgba(94, 234, 212, 0.55);
   box-shadow: 0 0 20px rgba(94, 234, 212, 0.18);
 }
 
+.hint-pill[data-mode="deleting"],
+.hint-pill[data-mode="clearing_all"] {
+  color: #ffe4e6;
+  border-color: rgba(251, 113, 133, 0.65);
+  box-shadow: 0 0 20px rgba(251, 113, 133, 0.22);
+}
+
 .hint-pill[data-mode="ready"] {
   color: #f8fafc;
   border-color: rgba(255, 255, 255, 0.26);
+}
+
+.count-pill {
+  padding: 8px 13px;
+  border-radius: 999px;
+  background: var(--glass);
+  border: 1px solid var(--glass-border);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-muted);
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.count-pill.hidden {
+  opacity: 0;
+  transform: scale(0.92);
+  pointer-events: none;
 }
 
 .note-badge {
@@ -319,7 +347,7 @@ kbd {
   color: var(--danger);
 }
 
-@media (max-width: 780px) {
+@media (max-width: 860px) {
   .hud {
     top: 12px;
   }
