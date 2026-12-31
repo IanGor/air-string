@@ -11,19 +11,28 @@
       <video id="webcam" autoplay playsinline muted></video>
       <canvas id="scene"></canvas>
 
-      <header class="hud hud-top-left" aria-live="polite">
+      <header class="hud hud-top-left">
         <div class="brand">
           <span class="brand-dot"></span>
           <span>Air String</span>
         </div>
-        <div id="hint-pill" class="hint-pill">
-          Сведи два щипка рядом до вспышки узла и разведи руки
-        </div>
+        <nav class="mode-switch" role="tablist" aria-label="Режим">
+          <button id="mode-free" class="mode-btn active" type="button" role="tab" aria-selected="true" data-mode="free" title="Свободный режим (1)">
+            Свободно
+          </button>
+          <button id="mode-solo" class="mode-btn" type="button" role="tab" aria-selected="false" data-mode="solo" title="Соло-гитара: левая выбирает, правая бьёт (2)">
+            Соло
+          </button>
+          <button id="mode-game" class="mode-btn" type="button" role="tab" aria-selected="false" data-mode="game" title="AR-Игра (3)">
+            AR-Игра
+          </button>
+        </nav>
       </header>
 
       <div id="game-hud" class="game-hud hidden" aria-live="polite">
         <button id="song-btn" class="song-btn" type="button" title="Сменить мелодию (R)">
-          <span id="song-label">Smoke on the Water</span> <kbd>R</kbd>
+          <span id="song-label">Smoke on the Water</span>
+          <span class="song-swap" aria-hidden="true">↻</span>
         </button>
         <div class="stat-chip">
           <span class="stat-label">Счёт</span>
@@ -40,23 +49,66 @@
       </div>
 
       <div class="hud hud-top-right">
-        <div id="count-pill" class="count-pill hidden" title="Количество струн">Струн: 0</div>
-        <div id="note-badge" class="note-badge hidden" title="Последняя нота">—</div>
-        <button id="guitar-btn" class="hud-btn" type="button" title="Повесить 6 струн классической рок-гитары (S)">
-          Соло-гитара <kbd>S</kbd>
+        <div id="note-badge" class="note-badge hidden" title="Текущая нота">—</div>
+        <button id="mute-btn" class="icon-btn" type="button" aria-pressed="false" title="Звук (M)" aria-label="Звук">
+          <svg id="icon-sound-on" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+            <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+            <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+          </svg>
+          <svg id="icon-sound-off" class="hidden" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+            <line x1="23" y1="9" x2="17" y2="15"></line>
+            <line x1="17" y1="9" x2="23" y2="15"></line>
+          </svg>
         </button>
-        <button id="game-btn" class="hud-btn game-btn" type="button" aria-pressed="false" title="AR-ритм-игра (G)">
-          <span id="game-label">AR-Игра</span> <kbd>G</kbd>
+        <button id="menu-btn" class="icon-btn" type="button" aria-expanded="false" aria-controls="settings-popover" title="Настройки" aria-label="Настройки">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="4" y1="21" x2="4" y2="14"></line>
+            <line x1="4" y1="10" x2="4" y2="3"></line>
+            <line x1="12" y1="21" x2="12" y2="12"></line>
+            <line x1="12" y1="8" x2="12" y2="3"></line>
+            <line x1="20" y1="21" x2="20" y2="16"></line>
+            <line x1="20" y1="12" x2="20" y2="3"></line>
+            <line x1="1" y1="14" x2="7" y2="14"></line>
+            <line x1="9" y1="8" x2="15" y2="8"></line>
+            <line x1="17" y1="16" x2="23" y2="16"></line>
+          </svg>
         </button>
-        <button id="timbre-btn" class="hud-btn" type="button" title="Переключить тембр (T)">
-          <span id="timbre-label">Рок-гитара</span> <kbd>T</kbd>
-        </button>
-        <button id="clear-btn" class="hud-btn" type="button" disabled title="Убрать все струны (C или Space)">
-          Убрать все <kbd>C</kbd>
-        </button>
-        <button id="mute-btn" class="hud-btn" type="button" aria-pressed="false" title="Включить или выключить звук (M)">
-          <span id="mute-label">Звук вкл</span> <kbd>M</kbd>
-        </button>
+      </div>
+
+      <aside id="settings-popover" class="popover hidden" aria-label="Настройки">
+        <div class="popover-section">
+          <div class="popover-label">Тембр</div>
+          <div class="seg-row">
+            <button id="timbre-rock" class="seg-btn active" type="button">Рок-гитара</button>
+            <button id="timbre-harp" class="seg-btn" type="button">Арфа</button>
+          </div>
+        </div>
+
+        <div class="popover-section">
+          <div class="popover-label">Мелодия (AR-Игра)</div>
+          <div class="seg-row">
+            <button id="song-smoke" class="seg-btn active" type="button">Smoke on the Water</button>
+            <button id="song-seven" class="seg-btn" type="button">Seven Nation Army</button>
+          </div>
+        </div>
+
+        <div class="popover-section">
+          <div class="popover-label">Свободный режим <span id="free-count" class="popover-count">0</span></div>
+          <div class="action-row">
+            <button id="preset-guitar-btn" class="menu-btn" type="button">Повесить 6 струн <kbd>S</kbd></button>
+            <button id="clear-btn" class="menu-btn danger" type="button" disabled>Убрать все <kbd>C</kbd></button>
+          </div>
+        </div>
+
+        <p class="popover-note">
+          Клавиши: <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> режимы · <kbd>T</kbd> тембр · <kbd>R</kbd> рифф · <kbd>M</kbd> звук
+        </p>
+      </aside>
+
+      <div id="hint-pill" class="hint-pill" aria-live="polite">
+        Сведи два щипка рядом до вспышки узла и разведи руки
       </div>
 
       <div id="overlay" class="overlay">
@@ -64,12 +116,12 @@
           <div class="overlay-kicker">Web AR Rock Demo</div>
           <h1>Air String</h1>
           <p class="overlay-lead">
-            Натягивай светящиеся струны в воздухе или включи <strong>AR-Игру</strong> с 4 вертикальными рок-струнами и падающими нотами.
+            Воздушная рок-гитара прямо перед веб-камерой. Три режима — от свободных струн до точного соло и ритм-игры.
           </p>
           <ol class="steps">
-            <li><span>1</span>Сведи два щипка рядом до вспышки узла и разведи руки — можно повесить сколько угодно струн</li>
-            <li><span>2</span>В AR-Игре бей всей ладонью по струнам или кольцам — играют <strong>Smoke on the Water</strong> и <strong>Seven Nation Army</strong> (<kbd>R</kbd>)</li>
-            <li><span>3</span>Жми <strong>AR-Игра</strong> (<kbd>G</kbd>) для ритм-режима, а в свободном режиме — кулак на струне удаляет её</li>
+            <li><span>1</span><strong>Свободно:</strong> сведи два щипка до вспышки узла и растяни струну (кулак удаляет)</li>
+            <li><span>2</span><strong>Соло:</strong> левая рука выбирает струну и лад, правая играет только её</li>
+            <li><span>3</span><strong>AR-Игра:</strong> бей ладонью по 4 струнам под <em>Smoke on the Water</em> и <em>Seven Nation Army</em></li>
           </ol>
           <button id="start-btn" class="start-btn" type="button">
             Запустить камеру

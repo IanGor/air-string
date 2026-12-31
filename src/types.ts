@@ -31,7 +31,7 @@ export interface NoteInfo {
 }
 
 export type InstrumentMode = 'rock' | 'harp';
-export type AppMode = 'free' | 'game';
+export type AppMode = 'free' | 'solo' | 'game';
 export type SongId = 'smoke' | 'seven_nation';
 
 export type CreationPhase = 'idle' | 'arming' | 'armed' | 'stretching';
@@ -143,4 +143,5 @@ export type AppState =
   | 'ready'
   | 'deleting'
   | 'clearing_all'
+  | 'solo'
   | 'game';

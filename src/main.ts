@@ -1,8 +1,17 @@
 import { StringSynth } from './audio/stringSynth';
 import { RhythmGame } from './game/rhythmGame';
+import { SoloGuitar } from './game/soloGuitar';
 import { computeCoverRect, render } from './render/renderer';
 import { StringController } from './string/airString';
-import type { AppMode, AppState, CoverRect, InstrumentMode, NoteInfo, TrackedHand } from './types';
+import type {
+  AppMode,
+  AppState,
+  CoverRect,
+  InstrumentMode,
+  NoteInfo,
+  SongId,
+  TrackedHand,
+} from './types';
 import { HandTracker } from './vision/handTracker';
 
 const HINT_BY_STATE: Record<AppState, string> = {
@@ -13,6 +22,7 @@ const HINT_BY_STATE: Record<AppState, string> = {
   ready: 'Играй указательным пальцем · Кулак на струне — убрать · Два кулака — убрать все',
   deleting: 'Держи кулак, чтобы убрать струну…',
   clearing_all: 'Держи два кулака, чтобы убрать все струны…',
+  solo: 'Левая рука выбирает струну и лад — правая бьёт только её',
   game: 'Бей всей ладонью по струнам или прямо по кольцам в такт!',
 };
 
@@ -24,17 +34,23 @@ const overlay = document.getElementById('overlay') as HTMLDivElement;
 const startBtn = document.getElementById('start-btn') as HTMLButtonElement;
 const statusMsg = document.getElementById('status-msg') as HTMLParagraphElement;
 
+const modeButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.mode-btn'));
 const hintPill = document.getElementById('hint-pill') as HTMLDivElement;
-const countPill = document.getElementById('count-pill') as HTMLDivElement;
 const noteBadge = document.getElementById('note-badge') as HTMLDivElement;
-const guitarBtn = document.getElementById('guitar-btn') as HTMLButtonElement;
-const gameBtn = document.getElementById('game-btn') as HTMLButtonElement;
-const gameLabel = document.getElementById('game-label') as HTMLSpanElement;
-const timbreBtn = document.getElementById('timbre-btn') as HTMLButtonElement;
-const timbreLabel = document.getElementById('timbre-label') as HTMLSpanElement;
-const clearBtn = document.getElementById('clear-btn') as HTMLButtonElement;
+
 const muteBtn = document.getElementById('mute-btn') as HTMLButtonElement;
-const muteLabel = document.getElementById('mute-label') as HTMLSpanElement;
+const iconSoundOn = document.getElementById('icon-sound-on') as unknown as SVGElement;
+const iconSoundOff = document.getElementById('icon-sound-off') as unknown as SVGElement;
+const menuBtn = document.getElementById('menu-btn') as HTMLButtonElement;
+const settingsPopover = document.getElementById('settings-popover') as HTMLElement;
+
+const timbreRockBtn = document.getElementById('timbre-rock') as HTMLButtonElement;
+const timbreHarpBtn = document.getElementById('timbre-harp') as HTMLButtonElement;
+const songSmokeBtn = document.getElementById('song-smoke') as HTMLButtonElement;
+const songSevenBtn = document.getElementById('song-seven') as HTMLButtonElement;
+const presetGuitarBtn = document.getElementById('preset-guitar-btn') as HTMLButtonElement;
+const clearBtn = document.getElementById('clear-btn') as HTMLButtonElement;
+const freeCount = document.getElementById('free-count') as HTMLSpanElement;
 
 const gameHud = document.getElementById('game-hud') as HTMLDivElement;
 const songBtn = document.getElementById('song-btn') as HTMLButtonElement;
@@ -47,6 +63,7 @@ const tracker = new HandTracker();
 const synth = new StringSynth();
 const controller = new StringController();
 const rhythmGame = new RhythmGame();
+const soloGuitar = new SoloGuitar(window.innerWidth, window.innerHeight);
 
 let viewportWidth = window.innerWidth;
 let viewportHeight = window.innerHeight;
@@ -74,6 +91,7 @@ function updateCanvasSize(): void {
   canvas.height = Math.max(1, Math.round(viewportHeight * dpr));
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   coverRect = computeCoverRect(video.videoWidth, video.videoHeight, viewportWidth, viewportHeight);
+  soloGuitar.resize(viewportWidth, viewportHeight);
   if (rhythmGame.isActive()) {
     rhythmGame.resize(viewportWidth, viewportHeight);
   }
@@ -84,9 +102,34 @@ function setStatus(message: string, isError = false): void {
   statusMsg.classList.toggle('error', isError);
 }
 
+function setPopoverOpen(open: boolean): void {
+  settingsPopover.classList.toggle('hidden', !open);
+  menuBtn.setAttribute('aria-expanded', String(open));
+}
+
+function syncModeButtons(): void {
+  for (const btn of modeButtons) {
+    const active = btn.dataset.mode === appMode;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', String(active));
+  }
+}
+
+function syncSongButtons(): void {
+  const songId = rhythmGame.getSongId();
+  songSmokeBtn.classList.toggle('active', songId === 'smoke');
+  songSevenBtn.classList.toggle('active', songId === 'seven_nation');
+  songLabel.textContent = rhythmGame.getSongTitle();
+}
+
+function syncTimbreButtons(): void {
+  timbreRockBtn.classList.toggle('active', instrumentMode === 'rock');
+  timbreHarpBtn.classList.toggle('active', instrumentMode === 'harp');
+}
+
 function syncHud(): void {
-  const inGame = appMode === 'game';
-  const state: AppState = inGame ? 'game' : controller.getState();
+  const state: AppState =
+    appMode === 'game' ? 'game' : appMode === 'solo' ? 'solo' : controller.getState();
 
   if (state !== lastState) {
     lastState = state;
@@ -94,6 +137,7 @@ function syncHud(): void {
     hintPill.dataset.mode = state;
   }
 
+  const inGame = appMode === 'game';
   gameHud.classList.toggle('hidden', !inGame);
   if (inGame) {
     songLabel.textContent = rhythmGame.getSongTitle();
@@ -105,25 +149,26 @@ function syncHud(): void {
   }
 
   const count = controller.strings.length;
-  if (inGame) {
-    countPill.classList.add('hidden');
-    clearBtn.disabled = true;
-    lastCount = -1;
-  } else if (count !== lastCount) {
+  if (count !== lastCount) {
     lastCount = count;
+    freeCount.textContent = String(count);
     clearBtn.disabled = count === 0;
-    if (count > 0) {
-      countPill.textContent = `Струн: ${count}`;
-      countPill.classList.remove('hidden');
-    } else {
-      countPill.classList.add('hidden');
+    if (count === 0 && appMode === 'free') {
       lastPlayedNote = null;
     }
   }
 
-  const previewNote =
-    !inGame && controller.preview?.phase === 'stretching' ? controller.preview.note : null;
-  const displayedNote = previewNote ?? (inGame || count > 0 ? lastPlayedNote : null);
+  let displayedNote: Pick<NoteInfo, 'noteName' | 'hue'> | null = null;
+  if (appMode === 'solo') {
+    displayedNote = soloGuitar.selectedNote ?? lastPlayedNote;
+  } else if (appMode === 'game') {
+    displayedNote = lastPlayedNote;
+  } else {
+    const previewNote =
+      controller.preview?.phase === 'stretching' ? controller.preview.note : null;
+    displayedNote = previewNote ?? (count > 0 ? lastPlayedNote : null);
+  }
+
   const noteText = displayedNote ? displayedNote.noteName : '';
   if (noteText !== lastNoteLabel) {
     lastNoteLabel = noteText;
@@ -138,61 +183,68 @@ function syncHud(): void {
   }
 }
 
-function loadSoloGuitar(): void {
-  if (appMode === 'game') {
-    appMode = 'free';
+function setAppMode(nextMode: AppMode): void {
+  if (appMode === nextMode) return;
+  appMode = nextMode;
+
+  if (nextMode === 'game') {
+    rhythmGame.start(viewportWidth, viewportHeight);
+    soloGuitar.resetTracking();
+  } else {
     rhythmGame.stop();
-    gameBtn.setAttribute('aria-pressed', 'false');
-    gameLabel.textContent = 'AR-Игра';
   }
-  instrumentMode = 'rock';
-  synth.setMode('rock');
-  timbreLabel.textContent = 'Рок-гитара';
-  controller.loadClassicRockGuitar(viewportWidth, viewportHeight, performance.now());
+
+  if (nextMode === 'solo') {
+    soloGuitar.resize(viewportWidth, viewportHeight);
+    soloGuitar.resetTracking();
+  }
+
   lastPlayedNote = null;
   lastState = null;
+  syncModeButtons();
+  syncSongButtons();
   syncHud();
 }
 
-function toggleGameMode(): void {
-  if (appMode === 'free') {
-    appMode = 'game';
-    rhythmGame.start(viewportWidth, viewportHeight);
-    gameBtn.setAttribute('aria-pressed', 'true');
-    gameLabel.textContent = 'Выйти из игры';
-  } else {
-    appMode = 'free';
-    rhythmGame.stop();
-    gameBtn.setAttribute('aria-pressed', 'false');
-    gameLabel.textContent = 'AR-Игра';
-  }
-  lastState = null;
+function setInstrumentMode(next: InstrumentMode): void {
+  instrumentMode = next;
+  synth.setMode(next);
+  syncTimbreButtons();
+}
+
+function selectSong(songId: SongId): void {
+  rhythmGame.setSong(songId);
+  syncSongButtons();
+  lastPlayedNote = null;
   syncHud();
 }
 
 function cycleSong(): void {
-  if (appMode !== 'game') return;
   rhythmGame.cycleSong();
-  songLabel.textContent = rhythmGame.getSongTitle();
+  syncSongButtons();
   lastPlayedNote = null;
   syncHud();
 }
 
-function toggleTimbre(): void {
-  instrumentMode = instrumentMode === 'rock' ? 'harp' : 'rock';
-  synth.setMode(instrumentMode);
-  timbreLabel.textContent = instrumentMode === 'rock' ? 'Рок-гитара' : 'Арфа';
+function loadFreeGuitarPreset(): void {
+  setAppMode('free');
+  setInstrumentMode('rock');
+  controller.loadClassicRockGuitar(viewportWidth, viewportHeight, performance.now());
+  lastPlayedNote = null;
+  lastState = null;
+  setPopoverOpen(false);
+  syncHud();
 }
 
 function toggleMute(): void {
   const nextMuted = !synth.isMuted();
   synth.setMuted(nextMuted);
   muteBtn.setAttribute('aria-pressed', String(nextMuted));
-  muteLabel.textContent = nextMuted ? 'Без звука' : 'Звук вкл';
+  iconSoundOn.classList.toggle('hidden', nextMuted);
+  iconSoundOff.classList.toggle('hidden', !nextMuted);
 }
 
 function clearAllStrings(): void {
-  if (appMode === 'game') return;
   controller.clearAllStrings();
   lastPlayedNote = null;
   syncHud();
@@ -234,6 +286,13 @@ function frame(nowMs: number): void {
         synth.pluck(result.freq, event.velocity, event.pluckPos, event.pan);
       },
     );
+  } else if (appMode === 'solo') {
+    soloGuitar.update(latestHands, dt, nowMs, viewportWidth, (event) => {
+      lastPlayedNote = { noteName: event.noteName, hue: event.hue };
+      controller.spawnBurst(event.point, event.hue, 14, event.velocity);
+      synth.pluck(event.freq, event.velocity, event.pluckPos, event.pan);
+    });
+    controller.updateSoloEffects(latestHands, dt);
   } else {
     controller.update(latestHands, dt, nowMs, viewportWidth, instrumentMode, (event) => {
       lastPlayedNote = { noteName: event.noteName, hue: event.hue };
@@ -255,6 +314,7 @@ function frame(nowMs: number): void {
     controller.ripples,
     controller.trails,
     appMode === 'game' ? rhythmGame : null,
+    appMode === 'solo' ? soloGuitar : null,
     nowMs,
   );
 
@@ -312,37 +372,72 @@ startBtn.addEventListener('click', () => {
   void startDemo();
 });
 
-guitarBtn.addEventListener('click', loadSoloGuitar);
-gameBtn.addEventListener('click', toggleGameMode);
-songBtn.addEventListener('click', cycleSong);
-timbreBtn.addEventListener('click', toggleTimbre);
-clearBtn.addEventListener('click', clearAllStrings);
+for (const btn of modeButtons) {
+  btn.addEventListener('click', () => {
+    const mode = btn.dataset.mode as AppMode | undefined;
+    if (mode) setAppMode(mode);
+  });
+}
+
 muteBtn.addEventListener('click', toggleMute);
+menuBtn.addEventListener('click', (event) => {
+  event.stopPropagation();
+  const isOpen = !settingsPopover.classList.contains('hidden');
+  setPopoverOpen(!isOpen);
+});
+
+settingsPopover.addEventListener('click', (event) => {
+  event.stopPropagation();
+});
+
+document.addEventListener('click', () => {
+  setPopoverOpen(false);
+});
+
+timbreRockBtn.addEventListener('click', () => setInstrumentMode('rock'));
+timbreHarpBtn.addEventListener('click', () => setInstrumentMode('harp'));
+songSmokeBtn.addEventListener('click', () => selectSong('smoke'));
+songSevenBtn.addEventListener('click', () => selectSong('seven_nation'));
+songBtn.addEventListener('click', cycleSong);
+presetGuitarBtn.addEventListener('click', loadFreeGuitarPreset);
+clearBtn.addEventListener('click', clearAllStrings);
 
 window.addEventListener('resize', updateCanvasSize);
 window.addEventListener('keydown', (event) => {
   if (event.repeat) return;
-  if (event.code === 'KeyS') {
-    if (running) {
-      loadSoloGuitar();
-    }
-  } else if (event.code === 'KeyG') {
-    if (running) {
-      toggleGameMode();
-    }
-  } else if (event.code === 'KeyR') {
-    if (running && appMode === 'game') {
-      cycleSong();
-    }
-  } else if (event.code === 'KeyT') {
-    toggleTimbre();
-  } else if (event.code === 'KeyC' || event.code === 'Space') {
-    if (running && appMode === 'free') {
-      event.preventDefault();
-      clearAllStrings();
-    }
-  } else if (event.code === 'KeyM') {
+
+  if (event.code === 'Escape') {
+    setPopoverOpen(false);
+    return;
+  }
+
+  if (event.code === 'KeyM') {
     toggleMute();
+    return;
+  }
+
+  if (event.code === 'KeyT') {
+    setInstrumentMode(instrumentMode === 'rock' ? 'harp' : 'rock');
+    return;
+  }
+
+  if (!running) return;
+
+  if (event.code === 'Digit1') {
+    setAppMode('free');
+  } else if (event.code === 'Digit2') {
+    setAppMode('solo');
+  } else if (event.code === 'Digit3') {
+    setAppMode('game');
+  } else if (event.code === 'KeyG') {
+    setAppMode(appMode === 'game' ? 'free' : 'game');
+  } else if (event.code === 'KeyS') {
+    setAppMode('solo');
+  } else if (event.code === 'KeyR' && appMode === 'game') {
+    cycleSong();
+  } else if ((event.code === 'KeyC' || event.code === 'Space') && appMode === 'free') {
+    event.preventDefault();
+    clearAllStrings();
   }
 });
 
@@ -354,4 +449,7 @@ window.addEventListener('beforeunload', () => {
 });
 
 updateCanvasSize();
+syncModeButtons();
+syncTimbreButtons();
+syncSongButtons();
 syncHud();

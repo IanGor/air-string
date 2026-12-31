@@ -163,6 +163,14 @@ export class StringController {
     this.spawnRipple(origin, hue, 42 + intensity * 46);
   }
 
+  public updateSoloEffects(hands: TrackedHand[], dt: number): void {
+    const safeDt = Math.min(Math.max(dt, 0.001), 0.05);
+    this.resetCreation();
+    this.resetClearAll();
+    this.trackHandsAndTrails(hands, true);
+    this.updateEffectsOnly(safeDt);
+  }
+
   public loadClassicRockGuitar(
     viewportWidth: number,
     viewportHeight: number,

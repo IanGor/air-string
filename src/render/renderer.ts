@@ -1,4 +1,5 @@
 import type { RhythmGame } from '../game/rhythmGame';
+import type { SoloGuitar } from '../game/soloGuitar';
 import type {
   AirString,
   ClearAllState,
@@ -254,6 +255,7 @@ function drawActiveString(
   active: AirString,
   nowMs: number,
   showMidPill = true,
+  dimmed = false,
 ): void {
   const { p1, p2, note, vibration, deleteProgress, deletePoint } = active;
   const dx = p2.x - p1.x;
@@ -300,31 +302,38 @@ function drawActiveString(
   ctx.save();
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
+  if (dimmed) {
+    ctx.globalAlpha = 0.34;
+  }
 
   const glowBoost = Math.max(vibration.glow, deleteProgress * 0.75);
 
-  tracePath();
-  ctx.strokeStyle = `hsla(${hue}, 95%, 64%, ${0.24 + glowBoost * 0.34})`;
-  ctx.lineWidth = 10 + glowBoost * 12;
-  ctx.shadowColor = `hsl(${hue}, 95%, 60%)`;
-  ctx.shadowBlur = 24 + glowBoost * 24;
-  ctx.stroke();
+  if (!dimmed) {
+    tracePath();
+    ctx.strokeStyle = `hsla(${hue}, 95%, 64%, ${0.24 + glowBoost * 0.34})`;
+    ctx.lineWidth = 10 + glowBoost * 12;
+    ctx.shadowColor = `hsl(${hue}, 95%, 60%)`;
+    ctx.shadowBlur = 24 + glowBoost * 24;
+    ctx.stroke();
+  }
 
   tracePath();
   ctx.strokeStyle = `hsla(${hue}, 95%, 72%, 0.92)`;
-  ctx.lineWidth = 3.6 + glowBoost * 1.8;
-  ctx.shadowBlur = 12;
+  ctx.lineWidth = dimmed ? 2.4 : 3.6 + glowBoost * 1.8;
+  ctx.shadowBlur = dimmed ? 0 : 12;
   ctx.stroke();
 
-  tracePath();
-  ctx.strokeStyle = `rgba(255, 255, 255, ${0.85 + glowBoost * 0.15})`;
-  ctx.lineWidth = 1.6;
-  ctx.shadowBlur = 0;
-  ctx.stroke();
+  if (!dimmed) {
+    tracePath();
+    ctx.strokeStyle = `rgba(255, 255, 255, ${0.85 + glowBoost * 0.15})`;
+    ctx.lineWidth = 1.6;
+    ctx.shadowBlur = 0;
+    ctx.stroke();
+  }
   ctx.restore();
 
-  drawAnchor(ctx, p1, hue, 7, glowBoost * 0.8);
-  drawAnchor(ctx, p2, hue, 7, glowBoost * 0.8);
+  drawAnchor(ctx, p1, hue, dimmed ? 5 : 7, dimmed ? 0 : glowBoost * 0.8);
+  drawAnchor(ctx, p2, hue, dimmed ? 5 : 7, dimmed ? 0 : glowBoost * 0.8);
 
   if (showMidPill) {
     const midX = (p1.x + p2.x) * 0.5 + nx * -28;
@@ -335,6 +344,67 @@ function drawActiveString(
   if (deleteProgress > 0.02) {
     const ringPoint = deletePoint ?? { x: (p1.x + p2.x) * 0.5, y: (p1.y + p2.y) * 0.5 };
     drawProgressRing(ctx, ringPoint, 28, deleteProgress, '#fb7185', 4);
+  }
+}
+
+function drawSoloOverlay(ctx: CanvasRenderingContext2D, solo: SoloGuitar, nowMs: number): void {
+  if (solo.strings.length === 0) return;
+
+  const first = solo.strings[0];
+  const last = solo.strings[solo.strings.length - 1];
+  const topY = Math.min(first.p1.y, first.p2.y) - 24;
+  const bottomY = Math.max(last.p1.y, last.p2.y) + 24;
+
+  // Subtle vertical fret markers along the left side of the neck
+  ctx.save();
+  ctx.font = '700 11px Inter, system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'bottom';
+  for (let i = 0; i < solo.fretXs.length; i++) {
+    const x = solo.fretXs[i];
+    ctx.beginPath();
+    ctx.moveTo(x, topY);
+    ctx.lineTo(x, bottomY);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([5, 7]);
+    ctx.stroke();
+
+    const labelX = i === 0 ? (first.p1.x + x) * 0.5 : (solo.fretXs[i - 1] + x) * 0.5;
+    ctx.fillStyle =
+      solo.selectedIndex !== null && solo.selectedFret === i
+        ? '#5eead4'
+        : 'rgba(255, 255, 255, 0.45)';
+    ctx.fillText(solo.fretLabels[i], labelX, topY - 4);
+  }
+  ctx.restore();
+
+  // Open-string labels on the far left
+  for (let i = 0; i < solo.strings.length; i++) {
+    const s = solo.strings[i];
+    const isSelected = solo.selectedIndex === i;
+    ctx.save();
+    ctx.font = isSelected
+      ? '800 13px Inter, system-ui, sans-serif'
+      : '600 11.5px Inter, system-ui, sans-serif';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = isSelected ? `hsl(${s.note.hue}, 95%, 80%)` : 'rgba(255, 255, 255, 0.42)';
+    ctx.fillText(s.note.noteName, s.p1.x - 14, s.p1.y);
+    ctx.restore();
+  }
+
+  // Active fretting ring + note badge
+  if (solo.frettingPoint && solo.selectedNote) {
+    const pulse = (Math.sin(nowMs * 0.012) + 1) * 0.5;
+    drawAnchor(ctx, solo.frettingPoint, solo.selectedNote.hue, 11, pulse * 0.7);
+    drawNotePill(
+      ctx,
+      solo.frettingPoint.x,
+      solo.frettingPoint.y - 30,
+      solo.selectedNote.noteName,
+      solo.selectedNote.hue,
+    );
   }
 }
 
@@ -501,9 +571,48 @@ function drawHands(
   hands: TrackedHand[],
   hasStrings: boolean,
   inGame: boolean,
+  solo: SoloGuitar | null,
 ): void {
   for (const hand of hands) {
     ctx.save();
+    if (solo) {
+      if (hand.id === solo.leftHandId) {
+        // Fretting / selector hand (cyan ring at index tip)
+        ctx.beginPath();
+        ctx.arc(hand.indexTip.x, hand.indexTip.y, 13, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(94, 234, 212, 0.18)';
+        ctx.fill();
+        ctx.lineWidth = 2.4;
+        ctx.strokeStyle = '#5eead4';
+        ctx.shadowColor = '#5eead4';
+        ctx.shadowBlur = 14;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(hand.indexTip.x, hand.indexTip.y, 3, 0, Math.PI * 2);
+        ctx.fillStyle = '#ccfbf1';
+        ctx.fill();
+      } else {
+        // Strumming hand (warm orange ring at palm)
+        ctx.beginPath();
+        ctx.arc(hand.palmCenter.x, hand.palmCenter.y, 20, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(251, 146, 60, 0.16)';
+        ctx.fill();
+        ctx.lineWidth = 2.6;
+        ctx.strokeStyle = '#fdba74';
+        ctx.shadowColor = '#fb923c';
+        ctx.shadowBlur = 16;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(hand.palmCenter.x, hand.palmCenter.y, 4, 0, Math.PI * 2);
+        ctx.fillStyle = '#fff7ed';
+        ctx.fill();
+      }
+      ctx.restore();
+      continue;
+    }
+
     if (inGame) {
       ctx.beginPath();
       ctx.arc(hand.palmCenter.x, hand.palmCenter.y, 22, 0, Math.PI * 2);
@@ -598,27 +707,37 @@ export function render(
   ripples: RippleEffect[],
   trails: Map<string, Point[]>,
   game: RhythmGame | null,
+  solo: SoloGuitar | null,
   nowMs: number,
 ): void {
   drawMirroredVideo(ctx, video, coverRect, canvasWidth, canvasHeight);
   drawVignette(ctx, canvasWidth, canvasHeight);
 
-  const visibleStrings = game ? game.strings : strings;
-  for (const active of visibleStrings) {
-    drawActiveString(ctx, active, nowMs, !game);
-  }
+  if (solo) {
+    drawSoloOverlay(ctx, solo, nowMs);
+    for (let i = 0; i < solo.strings.length; i++) {
+      const isSelected = solo.selectedIndex === i;
+      drawActiveString(ctx, solo.strings[i], nowMs, false, solo.selectedIndex !== null && !isSelected);
+    }
+  } else {
+    const visibleStrings = game ? game.strings : strings;
+    for (const active of visibleStrings) {
+      drawActiveString(ctx, active, nowMs, !game, false);
+    }
 
-  if (game) {
-    drawGameOverlay(ctx, game, canvasWidth, nowMs);
-  } else if (preview) {
-    drawPreview(ctx, preview, nowMs);
+    if (game) {
+      drawGameOverlay(ctx, game, canvasWidth, nowMs);
+    } else if (preview) {
+      drawPreview(ctx, preview, nowMs);
+    }
   }
 
   drawRipples(ctx, ripples);
   drawSparks(ctx, sparks);
   drawTrails(ctx, trails);
-  drawHands(ctx, hands, visibleStrings.length > 0, game !== null);
-  if (!game) {
+  const anyStrings = solo ? true : game ? game.strings.length > 0 : strings.length > 0;
+  drawHands(ctx, hands, anyStrings, game !== null, solo);
+  if (!game && !solo) {
     drawClearAllOverlay(ctx, clearAll);
   }
 }
