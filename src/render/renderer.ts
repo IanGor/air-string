@@ -576,6 +576,8 @@ function drawHands(
   hasStrings: boolean,
   inGame: boolean,
   solo: SoloGuitar | null,
+  freeLeftHandId: string | null,
+  freeRightHandId: string | null,
 ): void {
   for (const hand of hands) {
     ctx.save();
@@ -656,6 +658,38 @@ function drawHands(
       ctx.shadowColor = '#5eead4';
       ctx.shadowBlur = 14;
       ctx.stroke();
+    } else if (hasStrings && hand.id === freeLeftHandId) {
+      // Two-hand Free Mode selector hand (cyan ring at index tip)
+      ctx.beginPath();
+      ctx.arc(hand.indexTip.x, hand.indexTip.y, 13, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(94, 234, 212, 0.18)';
+      ctx.fill();
+      ctx.lineWidth = 2.4;
+      ctx.strokeStyle = '#5eead4';
+      ctx.shadowColor = '#5eead4';
+      ctx.shadowBlur = 14;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(hand.indexTip.x, hand.indexTip.y, 3, 0, Math.PI * 2);
+      ctx.fillStyle = '#ccfbf1';
+      ctx.fill();
+    } else if (hasStrings && hand.id === freeRightHandId) {
+      // Two-hand Free Mode strumming hand (warm orange ring at palm)
+      ctx.beginPath();
+      ctx.arc(hand.palmCenter.x, hand.palmCenter.y, 20, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(251, 146, 60, 0.16)';
+      ctx.fill();
+      ctx.lineWidth = 2.6;
+      ctx.strokeStyle = '#fdba74';
+      ctx.shadowColor = '#fb923c';
+      ctx.shadowBlur = 16;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(hand.palmCenter.x, hand.palmCenter.y, 4, 0, Math.PI * 2);
+      ctx.fillStyle = '#fff7ed';
+      ctx.fill();
     } else if (hand.isIndexExtended) {
       const ringRadius = hasStrings ? 10 : 7;
       ctx.beginPath();
@@ -697,6 +731,13 @@ function drawSparks(ctx: CanvasRenderingContext2D, sparks: SparkParticle[]): voi
   ctx.restore();
 }
 
+export interface FreeSelectionState {
+  selectedStringId: number | null;
+  selectedPoint: Point | null;
+  leftHandId: string | null;
+  rightHandId: string | null;
+}
+
 export function render(
   ctx: CanvasRenderingContext2D,
   video: HTMLVideoElement,
@@ -706,6 +747,7 @@ export function render(
   hands: TrackedHand[],
   preview: CreationPreview | null,
   strings: AirString[],
+  freeSelection: FreeSelectionState,
   clearAll: ClearAllState,
   sparks: SparkParticle[],
   ripples: RippleEffect[],
@@ -724,15 +766,25 @@ export function render(
       const isSelected = solo.selectedIndex === i;
       drawActiveString(ctx, solo.strings[i], nowMs, false, solo.selectedIndex !== null && !isSelected);
     }
-  } else {
-    const visibleStrings = game ? game.strings : strings;
-    for (const active of visibleStrings) {
-      drawActiveString(ctx, active, nowMs, !game, false);
+  } else if (game) {
+    for (const active of game.strings) {
+      drawActiveString(ctx, active, nowMs, false, false);
     }
-
-    if (game) {
-      drawGameOverlay(ctx, game, canvasWidth, nowMs, kidsMode);
-    } else if (preview) {
+    drawGameOverlay(ctx, game, canvasWidth, nowMs, kidsMode);
+  } else {
+    const hasSelection = freeSelection.selectedStringId !== null;
+    for (const active of strings) {
+      const isSelected = active.id === freeSelection.selectedStringId;
+      drawActiveString(ctx, active, nowMs, true, hasSelection && !isSelected);
+    }
+    if (hasSelection && freeSelection.selectedPoint) {
+      const selected = strings.find((s) => s.id === freeSelection.selectedStringId);
+      if (selected) {
+        const pulse = (Math.sin(nowMs * 0.012) + 1) * 0.5;
+        drawAnchor(ctx, freeSelection.selectedPoint, selected.note.hue, 11, pulse * 0.7);
+      }
+    }
+    if (preview) {
       drawPreview(ctx, preview, nowMs);
     }
   }
@@ -741,7 +793,15 @@ export function render(
   drawSparks(ctx, sparks);
   drawTrails(ctx, trails);
   const anyStrings = solo ? true : game ? game.strings.length > 0 : strings.length > 0;
-  drawHands(ctx, hands, anyStrings, game !== null, solo);
+  drawHands(
+    ctx,
+    hands,
+    anyStrings,
+    game !== null,
+    solo,
+    freeSelection.leftHandId,
+    freeSelection.rightHandId,
+  );
   if (!game && !solo) {
     drawClearAllOverlay(ctx, clearAll);
   }

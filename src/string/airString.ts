@@ -21,10 +21,11 @@ const MIN_COMMIT_LENGTH = 140;
 const PINCH_DROP_TOLERANCE_MS = 90;
 const CREATION_GRACE_MS = 380;
 
-const PLUCK_COOLDOWN_MS = 160;
-const MIN_MOVE_DIST = 4;
-const MAX_MOVE_DIST = 240;
-const MIN_PLUCK_SPEED = 180;
+const FREE_SELECT_MAX_DIST = 90;
+const FREE_STRUM_COOLDOWN_MS = 155;
+const FREE_STRUM_MIN_DY = 12;
+const FREE_STRUM_MIN_SPEED = 290;
+const FREE_MAX_JUMP_DIST = 280;
 
 const SINGLE_DELETE_HOLD_MS = 700;
 const CLEAR_ALL_HOLD_MS = 1000;
@@ -32,7 +33,8 @@ const CLEAR_ALL_COOLDOWN_MS = 600;
 const FIST_STRING_HIT_RADIUS = 56;
 
 const GAME_PLUCK_COOLDOWN_MS = 210;
-const RETURN_LOCKOUT_MS = 750;
+const RETURN_LOCKOUT_MS = 900;
+const RETURN_GRACE_MS = 280;
 const GAME_MIN_MOVE_DIST = 3;
 const GAME_MAX_MOVE_DIST = 280;
 const GAME_MIN_SLASH_SPEED = 95;
@@ -124,7 +126,8 @@ interface StretchSnapshot {
 
 interface GameLaneState {
   lastHitMs: number;
-  lastDirX: number;
+  lastHitDirX: number;
+  returnSuppressedUntilMs: number;
   insideRing: boolean;
 }
 
@@ -141,6 +144,11 @@ export class StringController {
   public ripples: RippleEffect[] = [];
   public trails = new Map<string, Point[]>();
 
+  public selectedStringId: number | null = null;
+  public selectedPoint: Point | null = null;
+  public leftHandId: string | null = null;
+  public rightHandId: string | null = null;
+
   private nextId = 1;
   private creationPhase: CreationPhase = 'idle';
   private armElapsedMs = 0;
@@ -152,7 +160,10 @@ export class StringController {
   private prevPalmCenters = new Map<string, Point>();
   private prevMiddleTips = new Map<string, Point>();
   private consecutiveFrames = new Map<string, number>();
-  private lastPluckByHandString = new Map<string, number>();
+  private lastFreeStrumMs = 0;
+  private prevFreeRightPalm: Point | null = null;
+  private prevFreeRightIndex: Point | null = null;
+  private freeRightFrames = 0;
   private gameLaneStates = new Map<string, GameLaneState>();
   private kidsFreeStates = new Map<number, KidsMotionState>();
   private kidsGameStates = new Map<number, KidsMotionState>();
@@ -176,9 +187,19 @@ export class StringController {
     this.strings = [];
     this.resetCreation();
     this.resetClearAll();
-    this.lastPluckByHandString.clear();
+    this.resetFreeSelection();
     this.gameLaneStates.clear();
     this.kidsFreeStates.clear();
+  }
+
+  private resetFreeSelection(): void {
+    this.selectedStringId = null;
+    this.selectedPoint = null;
+    this.leftHandId = null;
+    this.rightHandId = null;
+    this.prevFreeRightPalm = null;
+    this.prevFreeRightIndex = null;
+    this.freeRightFrames = 0;
   }
 
   public spawnBurst(origin: Point, hue: number, count: number, intensity = 0.85): void {
@@ -202,7 +223,8 @@ export class StringController {
     this.strings = [];
     this.resetCreation();
     this.resetClearAll();
-    this.lastPluckByHandString.clear();
+    this.resetFreeSelection();
+    this.kidsFreeStates.clear();
 
     const x1 = viewportWidth * 0.15;
     const x2 = viewportWidth * 0.85;
@@ -277,7 +299,9 @@ export class StringController {
       nowMs >= this.graceUntil &&
       !this.clearAll.active
     ) {
-      this.checkStringPlucks(hands, this.strings, safeDt, nowMs, viewportWidth, 'free', onPluck);
+      this.updateFreeTwoHandPluck(hands, safeDt, nowMs, viewportWidth, onPluck);
+    } else {
+      this.resetFreeSelection();
     }
 
     for (const hand of hands) {
@@ -421,124 +445,109 @@ export class StringController {
 
     this.resetCreation();
     this.resetClearAll();
+    this.resetFreeSelection();
     this.trackHandsAndTrails(hands, true);
 
     for (const hand of hands) {
       if ((this.consecutiveFrames.get(hand.id) ?? 0) < 2) continue;
 
       const prevPalm = this.prevPalmCenters.get(hand.id);
-      const prevMid = this.prevMiddleTips.get(hand.id);
-      if (!prevPalm || !prevMid) continue;
+      if (!prevPalm) continue;
 
+      // Single consistent striker point (palmCenter) so middleTip/palmCenter cannot bypass return lockout
       const palmDist = dist(prevPalm, hand.palmCenter);
-      const midDist = dist(prevMid, hand.middleTip);
       const palmSpeed = palmDist / safeDt;
-      const midSpeed = midDist / safeDt;
+      const moveX = hand.palmCenter.x - prevPalm.x;
+      const moveY = hand.palmCenter.y - prevPalm.y;
+      const dirX = Math.abs(moveX) >= 2 ? (moveX > 0 ? 1 : -1) : 0;
 
       const canPalmSlash =
         palmDist >= GAME_MIN_MOVE_DIST &&
         palmDist <= GAME_MAX_MOVE_DIST &&
         palmSpeed >= GAME_MIN_SLASH_SPEED;
-      const canMidSlash =
-        midDist >= GAME_MIN_MOVE_DIST &&
-        midDist <= GAME_MAX_MOVE_DIST &&
-        midSpeed >= GAME_MIN_SLASH_SPEED;
 
       for (const s of gameStrings) {
         const key = `game:${hand.id}:${s.id}`;
         let laneState = this.gameLaneStates.get(key);
         if (!laneState) {
-          laneState = { lastHitMs: -Infinity, lastDirX: 0, insideRing: false };
+          laneState = {
+            lastHitMs: -Infinity,
+            lastHitDirX: 0,
+            returnSuppressedUntilMs: -Infinity,
+            insideRing: false,
+          };
           this.gameLaneStates.set(key, laneState);
         }
 
         const ringCenter: Point = { x: s.p1.x, y: hitY };
         const palmCurrD = dist(hand.palmCenter, ringCenter);
-        const midCurrD = dist(hand.middleTip, ringCenter);
 
-        // Ring hysteresis: stay latched inside until BOTH palm and middle fingertip exit
-        if (laneState.insideRing && palmCurrD > GAME_TAP_EXIT_RADIUS && midCurrD > GAME_TAP_EXIT_RADIUS) {
+        // Ring hysteresis: stay latched inside until palm exits beyond GAME_TAP_EXIT_RADIUS
+        if (laneState.insideRing && palmCurrD > GAME_TAP_EXIT_RADIUS) {
           laneState.insideRing = false;
         }
 
-        let triggered = false;
-        let isRingTap = false;
+        let candidateSlash = false;
+        let candidateRingTap = false;
         let hitPoint: Point = { ...ringCenter };
-        let pluckT = 0.5;
-        let moveX = hand.palmCenter.x - prevPalm.x;
-        let moveY = hand.palmCenter.y - prevPalm.y;
+        let pluckT = Math.min(Math.max((hitY - s.p1.y) / Math.max(s.p2.y - s.p1.y, 1), 0.1), 0.9);
         let speed = palmSpeed;
 
-        // 1. Whole-hand slash across string (palm or middle fingertip)
+        // 1. Slash crossing using palmCenter only
         if (canPalmSlash) {
           const hit = segmentsIntersect(prevPalm, hand.palmCenter, s.p1, s.p2);
           if (hit.hit) {
-            triggered = true;
+            candidateSlash = true;
             hitPoint = hit.point;
             pluckT = hit.t;
-            moveX = hand.palmCenter.x - prevPalm.x;
-            moveY = hand.palmCenter.y - prevPalm.y;
-            speed = palmSpeed;
-          }
-        }
-        if (!triggered && canMidSlash) {
-          const hit = segmentsIntersect(prevMid, hand.middleTip, s.p1, s.p2);
-          if (hit.hit) {
-            triggered = true;
-            hitPoint = hit.point;
-            pluckT = hit.t;
-            moveX = hand.middleTip.x - prevMid.x;
-            moveY = hand.middleTip.y - prevMid.y;
-            speed = midSpeed;
           }
         }
 
-        if (triggered) {
-          const dirX = Math.abs(moveX) >= 2 ? (moveX > 0 ? 1 : -1) : 0;
-          // Suppress return stroke crossing back over the same lane within RETURN_LOCKOUT_MS
-          if (
-            dirX !== 0 &&
-            laneState.lastDirX !== 0 &&
-            dirX === -laneState.lastDirX &&
-            nowMs - laneState.lastHitMs < RETURN_LOCKOUT_MS
-          ) {
-            laneState.lastDirX = 0;
-            continue;
-          }
-          if (nowMs - laneState.lastHitMs < GAME_PLUCK_COOLDOWN_MS) {
-            continue;
-          }
-          laneState.lastHitMs = nowMs;
-          laneState.lastDirX = dirX;
-        } else {
-          // 2. Direct target-ring tap (strictly edge-triggered by hysteresis)
-          const enteredRing = palmCurrD <= GAME_TAP_RADIUS || midCurrD <= GAME_TAP_RADIUS;
-          if (!enteredRing || laneState.insideRing || nowMs - laneState.lastHitMs < GAME_PLUCK_COOLDOWN_MS) {
-            continue;
-          }
-          isRingTap = true;
-          triggered = true;
+        // 2. Direct target-ring tap (strictly edge-triggered by hysteresis)
+        if (!candidateSlash && palmCurrD <= GAME_TAP_RADIUS && !laneState.insideRing) {
+          candidateRingTap = true;
           hitPoint = { ...ringCenter };
-          pluckT = Math.min(Math.max((hitY - s.p1.y) / Math.max(s.p2.y - s.p1.y, 1), 0.1), 0.9);
-          if (midCurrD <= GAME_TAP_RADIUS && palmCurrD > GAME_TAP_RADIUS) {
-            moveX = hand.middleTip.x - prevMid.x;
-            moveY = hand.middleTip.y - prevMid.y;
-            speed = Math.max(midSpeed, 420);
-          } else {
-            speed = Math.max(palmSpeed, 420);
-          }
-          laneState.insideRing = true;
-          laneState.lastHitMs = nowMs;
-          laneState.lastDirX = 0;
+          speed = Math.max(palmSpeed, 420);
         }
 
-        if (!triggered) continue;
+        if (!candidateSlash && !candidateRingTap) continue;
+
+        // Still finishing a suppressed return stroke
+        if (nowMs < laneState.returnSuppressedUntilMs) {
+          if (palmCurrD <= GAME_TAP_EXIT_RADIUS) {
+            laneState.insideRing = true;
+          }
+          continue;
+        }
+
+        // Suppress return stroke crossing back over the same lane within RETURN_LOCKOUT_MS
+        if (
+          dirX !== 0 &&
+          laneState.lastHitDirX !== 0 &&
+          dirX === -laneState.lastHitDirX &&
+          nowMs - laneState.lastHitMs < RETURN_LOCKOUT_MS
+        ) {
+          laneState.lastHitDirX = 0;
+          laneState.returnSuppressedUntilMs = nowMs + RETURN_GRACE_MS;
+          if (palmCurrD <= GAME_TAP_EXIT_RADIUS) {
+            laneState.insideRing = true;
+          }
+          continue;
+        }
+
+        if (nowMs - laneState.lastHitMs < GAME_PLUCK_COOLDOWN_MS) {
+          continue;
+        }
+
+        laneState.lastHitMs = nowMs;
+        laneState.lastHitDirX = dirX;
+        laneState.insideRing = palmCurrD <= GAME_TAP_EXIT_RADIUS;
 
         const velocity = Math.min(Math.max(speed / 1200, 0.42), 1.0);
         const sx = s.p2.x - s.p1.x;
         const sy = s.p2.y - s.p1.y;
         const cross = sx * moveY - sy * moveX;
-        const sign = isRingTap ? 1 : cross >= 0 ? 1 : -1;
+        const sign = candidateRingTap ? 1 : cross >= 0 ? 1 : -1;
 
         s.vibration = {
           amplitude: Math.min(s.vibration.amplitude * 0.35 + velocity * 36, 44),
@@ -831,7 +840,7 @@ export class StringController {
           this.spawnSparksAlongString(s, 355, 14);
         }
         this.strings = [];
-        this.lastPluckByHandString.clear();
+        this.resetFreeSelection();
         this.clearAllElapsedMs = 0;
         this.clearAll = { active: false, progress: 0, center };
         this.clearAllCooldownUntil = nowMs + CLEAR_ALL_COOLDOWN_MS;
@@ -874,69 +883,135 @@ export class StringController {
     }
   }
 
-  private checkStringPlucks(
+  private updateFreeTwoHandPluck(
     hands: TrackedHand[],
-    targetStrings: AirString[],
     safeDt: number,
     nowMs: number,
     viewportWidth: number,
-    scope: 'free' | 'game',
     onPluck: (event: PluckEvent) => void,
   ): void {
-    for (const hand of hands) {
-      if (!hand.isIndexExtended) continue;
-      if ((this.consecutiveFrames.get(hand.id) ?? 0) < 2) continue;
+    // Pause playing while any hand is pinching or making a fist
+    if (hands.some((h) => h.isPinching || h.isFist)) {
+      this.resetFreeSelection();
+      return;
+    }
 
-      const prev = this.prevIndexTips.get(hand.id);
-      if (!prev) continue;
+    let leftHand: TrackedHand | null = null;
+    let rightHand: TrackedHand | null = null;
 
-      const moveDist = dist(prev, hand.indexTip);
-      if (moveDist < MIN_MOVE_DIST || moveDist > MAX_MOVE_DIST) continue;
+    if (hands.length >= 2) {
+      const sorted = [...hands].sort((a, b) => a.palmCenter.x - b.palmCenter.x);
+      leftHand = sorted[0];
+      rightHand = sorted[sorted.length - 1];
+    } else if (hands.length === 1 && hands[0].palmCenter.x < viewportWidth * 0.58) {
+      // Single hand on the left selects only; never sweeps all strings
+      leftHand = hands[0];
+    }
 
-      const speedPxPerSec = moveDist / safeDt;
-      if (speedPxPerSec < MIN_PLUCK_SPEED) continue;
+    this.leftHandId = leftHand?.id ?? null;
+    this.rightHandId = rightHand?.id ?? null;
 
-      const mx = hand.indexTip.x - prev.x;
-      const my = hand.indexTip.y - prev.y;
-
-      for (const s of targetStrings) {
-        const key = `${scope}:${hand.id}:${s.id}`;
-        const lastTime = this.lastPluckByHandString.get(key) ?? 0;
-        if (nowMs - lastTime < PLUCK_COOLDOWN_MS) continue;
-
-        const hit = segmentsIntersect(prev, hand.indexTip, s.p1, s.p2);
-        if (!hit.hit) continue;
-
-        const velocity = Math.min(Math.max(speedPxPerSec / 1450, 0.28), 1.0);
-        const sx = s.p2.x - s.p1.x;
-        const sy = s.p2.y - s.p1.y;
-        const cross = sx * my - sy * mx;
-        const sign = cross >= 0 ? 1 : -1;
-
-        s.vibration = {
-          amplitude: Math.min(s.vibration.amplitude * 0.35 + velocity * 34, 42),
-          phase: 0,
-          pluckPos: Math.min(Math.max(hit.t, 0.06), 0.94),
-          sign,
-          glow: 1.0,
-        };
-
-        this.lastPluckByHandString.set(key, nowMs);
-        this.spawnSparks(hit.point, s.note.hue, Math.round(10 + velocity * 6), velocity);
-        this.spawnRipple(hit.point, s.note.hue, 38 + velocity * 46);
-
-        const pan = ((hit.point.x / Math.max(viewportWidth, 1)) * 2 - 1) * 0.75;
-        onPluck({
-          stringId: s.id,
-          point: hit.point,
-          freq: s.note.freq,
-          velocity,
-          pluckPos: Math.min(Math.max(hit.t, 0.05), 0.95),
-          pan,
-          noteName: s.note.noteName,
-          hue: s.note.hue,
-        });
+    // 1. Left hand selects the target string
+    let selectedString: AirString | null = null;
+    if (leftHand) {
+      let bestDist = FREE_SELECT_MAX_DIST;
+      let bestPoint: Point | null = null;
+      for (const s of this.strings) {
+        const closest = closestPointOnSegment(leftHand.indexTip, s.p1, s.p2);
+        if (closest.dist <= bestDist) {
+          bestDist = closest.dist;
+          selectedString = s;
+          bestPoint = closest.point;
+        }
       }
+      this.selectedStringId = selectedString ? selectedString.id : null;
+      this.selectedPoint = bestPoint;
+    } else {
+      this.selectedStringId = null;
+      this.selectedPoint = null;
+    }
+
+    // 2. Right hand strums ONLY the selected string
+    if (rightHand) {
+      this.freeRightFrames += 1;
+
+      if (
+        this.freeRightFrames >= 2 &&
+        this.prevFreeRightPalm &&
+        this.prevFreeRightIndex &&
+        selectedString !== null &&
+        nowMs - this.lastFreeStrumMs >= FREE_STRUM_COOLDOWN_MS
+      ) {
+        const palmDy = rightHand.palmCenter.y - this.prevFreeRightPalm.y;
+        const palmDist = dist(this.prevFreeRightPalm, rightHand.palmCenter);
+        const palmSpeed = palmDist / safeDt;
+        const vertSpeed = Math.abs(palmDy) / safeDt;
+
+        if (palmDist <= FREE_MAX_JUMP_DIST) {
+          let crossedAny = false;
+          if (palmSpeed >= 120) {
+            for (const s of this.strings) {
+              if (
+                segmentsIntersect(this.prevFreeRightPalm, rightHand.palmCenter, s.p1, s.p2).hit ||
+                segmentsIntersect(this.prevFreeRightIndex, rightHand.indexTip, s.p1, s.p2).hit
+              ) {
+                crossedAny = true;
+                break;
+              }
+            }
+          }
+
+          const rightZoneStrum =
+            rightHand.palmCenter.x >= viewportWidth * 0.44 &&
+            Math.abs(palmDy) >= FREE_STRUM_MIN_DY &&
+            vertSpeed >= FREE_STRUM_MIN_SPEED;
+
+          if (crossedAny || rightZoneStrum) {
+            const denom = Math.max(selectedString.p2.x - selectedString.p1.x, 1);
+            const t = Math.min(
+              Math.max((rightHand.palmCenter.x - selectedString.p1.x) / denom, 0.08),
+              0.92,
+            );
+            const hitPoint: Point = {
+              x: selectedString.p1.x + (selectedString.p2.x - selectedString.p1.x) * t,
+              y: selectedString.p1.y + (selectedString.p2.y - selectedString.p1.y) * t,
+            };
+            const velocity = Math.min(Math.max(Math.max(palmSpeed, vertSpeed) / 1250, 0.42), 1.0);
+            const sign = palmDy >= 0 ? 1 : -1;
+
+            selectedString.vibration = {
+              amplitude: Math.min(selectedString.vibration.amplitude * 0.25 + velocity * 38, 44),
+              phase: 0,
+              pluckPos: t,
+              sign,
+              glow: 1.0,
+            };
+
+            this.lastFreeStrumMs = nowMs;
+            this.spawnSparks(hitPoint, selectedString.note.hue, Math.round(10 + velocity * 6), velocity);
+            this.spawnRipple(hitPoint, selectedString.note.hue, 40 + velocity * 46);
+
+            const pan = ((hitPoint.x / Math.max(viewportWidth, 1)) * 2 - 1) * 0.7;
+            onPluck({
+              stringId: selectedString.id,
+              point: hitPoint,
+              freq: selectedString.note.freq,
+              velocity,
+              pluckPos: t,
+              pan,
+              noteName: selectedString.note.noteName,
+              hue: selectedString.note.hue,
+            });
+          }
+        }
+      }
+
+      this.prevFreeRightPalm = { ...rightHand.palmCenter };
+      this.prevFreeRightIndex = { ...rightHand.indexTip };
+    } else {
+      this.prevFreeRightPalm = null;
+      this.prevFreeRightIndex = null;
+      this.freeRightFrames = 0;
     }
   }
 
