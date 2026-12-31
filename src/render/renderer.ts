@@ -413,6 +413,7 @@ function drawGameOverlay(
   game: RhythmGame,
   canvasWidth: number,
   nowMs: number,
+  kidsMode: boolean,
 ): void {
   const pulse = (Math.sin(nowMs * 0.008) + 1) * 0.5;
 
@@ -423,8 +424,8 @@ function drawGameOverlay(
   ctx.beginPath();
   ctx.moveTo(leftX, game.hitY);
   ctx.lineTo(rightX, game.hitY);
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
-  ctx.lineWidth = 2;
+  ctx.strokeStyle = kidsMode ? 'rgba(253, 224, 71, 0.28)' : 'rgba(255, 255, 255, 0.16)';
+  ctx.lineWidth = kidsMode ? 2.5 : 2;
   ctx.setLineDash([8, 10]);
   ctx.stroke();
   ctx.restore();
@@ -434,23 +435,26 @@ function drawGameOverlay(
     const s = game.strings[i];
     const x = s.p1.x;
     const flash = game.laneFlash[i] ?? 0;
-    const r = 34 + flash * 8;
+    const baseR = kidsMode ? 46 : 34;
+    const r = baseR + flash * 10;
 
     ctx.save();
     ctx.beginPath();
     ctx.arc(x, game.hitY, r, 0, Math.PI * 2);
-    ctx.fillStyle = `hsla(${s.note.hue}, 90%, 60%, ${0.08 + flash * 0.34})`;
+    ctx.fillStyle = `hsla(${s.note.hue}, 90%, 60%, ${(kidsMode ? 0.16 : 0.08) + flash * 0.34})`;
     ctx.fill();
-    ctx.lineWidth = 2.6 + flash * 2.2;
-    ctx.strokeStyle = `hsla(${s.note.hue}, 95%, 74%, ${0.62 + flash * 0.38})`;
+    ctx.lineWidth = (kidsMode ? 3.4 : 2.6) + flash * 2.2;
+    ctx.strokeStyle = `hsla(${s.note.hue}, 95%, 74%, ${(kidsMode ? 0.78 : 0.62) + flash * 0.22})`;
     ctx.shadowColor = `hsl(${s.note.hue}, 95%, 64%)`;
-    ctx.shadowBlur = 14 + flash * 24;
+    ctx.shadowBlur = (kidsMode ? 20 : 14) + flash * 24;
     ctx.stroke();
 
     ctx.beginPath();
-    ctx.arc(x, game.hitY, r + 6 + pulse * 4, 0, Math.PI * 2);
-    ctx.strokeStyle = `hsla(${s.note.hue}, 95%, 72%, ${0.14 + flash * 0.25})`;
-    ctx.lineWidth = 1.2;
+    ctx.arc(x, game.hitY, r + (kidsMode ? 9 : 6) + pulse * 5, 0, Math.PI * 2);
+    ctx.strokeStyle = kidsMode
+      ? `rgba(253, 224, 71, ${0.28 + flash * 0.35})`
+      : `hsla(${s.note.hue}, 95%, 72%, ${0.14 + flash * 0.25})`;
+    ctx.lineWidth = kidsMode ? 2.0 : 1.2;
     ctx.stroke();
     ctx.restore();
 
@@ -708,6 +712,7 @@ export function render(
   trails: Map<string, Point[]>,
   game: RhythmGame | null,
   solo: SoloGuitar | null,
+  kidsMode: boolean,
   nowMs: number,
 ): void {
   drawMirroredVideo(ctx, video, coverRect, canvasWidth, canvasHeight);
@@ -726,7 +731,7 @@ export function render(
     }
 
     if (game) {
-      drawGameOverlay(ctx, game, canvasWidth, nowMs);
+      drawGameOverlay(ctx, game, canvasWidth, nowMs, kidsMode);
     } else if (preview) {
       drawPreview(ctx, preview, nowMs);
     }

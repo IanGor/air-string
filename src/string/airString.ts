@@ -1,4 +1,5 @@
 import { CLASSIC_ROCK_GUITAR_STRINGS, mapLengthToNote } from '../music/scale';
+import type { MotionTracker } from '../vision/motionTracker';
 import type {
   AirString,
   AppState,
@@ -30,12 +31,18 @@ const CLEAR_ALL_HOLD_MS = 1000;
 const CLEAR_ALL_COOLDOWN_MS = 600;
 const FIST_STRING_HIT_RADIUS = 56;
 
-const GAME_PLUCK_COOLDOWN_MS = 150;
+const GAME_PLUCK_COOLDOWN_MS = 210;
+const RETURN_LOCKOUT_MS = 750;
 const GAME_MIN_MOVE_DIST = 3;
 const GAME_MAX_MOVE_DIST = 280;
 const GAME_MIN_SLASH_SPEED = 95;
 const GAME_TAP_RADIUS = 54;
-const GAME_TAP_SPEED = 140;
+const GAME_TAP_EXIT_RADIUS = 78;
+
+const KIDS_MOTION_TRIGGER = 0.15;
+const KIDS_MOTION_REARM = 0.06;
+const KIDS_FREE_COOLDOWN_MS = 320;
+const KIDS_GAME_COOLDOWN_MS = 380;
 
 const MAX_SPARKS = 160;
 const MAX_RIPPLES = 24;
@@ -115,6 +122,17 @@ interface StretchSnapshot {
   note: NoteInfo;
 }
 
+interface GameLaneState {
+  lastHitMs: number;
+  lastDirX: number;
+  insideRing: boolean;
+}
+
+interface KidsMotionState {
+  armed: boolean;
+  lastHitMs: number;
+}
+
 export class StringController {
   public strings: AirString[] = [];
   public preview: CreationPreview | null = null;
@@ -135,6 +153,9 @@ export class StringController {
   private prevMiddleTips = new Map<string, Point>();
   private consecutiveFrames = new Map<string, number>();
   private lastPluckByHandString = new Map<string, number>();
+  private gameLaneStates = new Map<string, GameLaneState>();
+  private kidsFreeStates = new Map<number, KidsMotionState>();
+  private kidsGameStates = new Map<number, KidsMotionState>();
 
   private clearAllElapsedMs = 0;
   private clearAllCooldownUntil = 0;
@@ -156,6 +177,8 @@ export class StringController {
     this.resetCreation();
     this.resetClearAll();
     this.lastPluckByHandString.clear();
+    this.gameLaneStates.clear();
+    this.kidsFreeStates.clear();
   }
 
   public spawnBurst(origin: Point, hue: number, count: number, intensity = 0.85): void {
@@ -266,6 +289,125 @@ export class StringController {
     this.updateVibrationsAndEffects(safeDt);
   }
 
+  public updateKidsFreeMotion(
+    motion: MotionTracker,
+    canvasWidth: number,
+    canvasHeight: number,
+    nowMs: number,
+    onPluck: (event: PluckEvent) => void,
+  ): void {
+    for (const s of this.strings) {
+      let state = this.kidsFreeStates.get(s.id);
+      if (!state) {
+        state = { armed: true, lastHitMs: -Infinity };
+        this.kidsFreeStates.set(s.id, state);
+      }
+
+      const sample = motion.sampleSegment(s.p1, s.p2, 26, canvasWidth, canvasHeight);
+      if (sample.energy < KIDS_MOTION_REARM) {
+        state.armed = true;
+        continue;
+      }
+
+      if (
+        !state.armed ||
+        sample.energy < KIDS_MOTION_TRIGGER ||
+        nowMs - state.lastHitMs < KIDS_FREE_COOLDOWN_MS
+      ) {
+        continue;
+      }
+
+      state.armed = false;
+      state.lastHitMs = nowMs;
+
+      const velocity = Math.min(Math.max(0.45 + sample.energy * 1.1, 0.45), 1.0);
+      s.vibration = {
+        amplitude: Math.min(s.vibration.amplitude * 0.25 + velocity * 34, 42),
+        phase: 0,
+        pluckPos: Math.min(Math.max(sample.t, 0.08), 0.92),
+        sign: Math.random() < 0.5 ? 1 : -1,
+        glow: 1.0,
+      };
+
+      this.spawnSparks(sample.point, s.note.hue, 12, velocity);
+      this.spawnRipple(sample.point, s.note.hue, 48 + velocity * 36);
+
+      const pan = ((sample.point.x / Math.max(canvasWidth, 1)) * 2 - 1) * 0.7;
+      onPluck({
+        stringId: s.id,
+        point: sample.point,
+        freq: s.note.freq,
+        velocity,
+        pluckPos: Math.min(Math.max(sample.t, 0.08), 0.92),
+        pan,
+        noteName: s.note.noteName,
+        hue: s.note.hue,
+      });
+    }
+  }
+
+  public updateKidsGameMotion(
+    motion: MotionTracker,
+    gameStrings: AirString[],
+    hitY: number,
+    canvasWidth: number,
+    canvasHeight: number,
+    nowMs: number,
+    onPluck: (event: PluckEvent) => void,
+  ): void {
+    for (const s of gameStrings) {
+      let state = this.kidsGameStates.get(s.id);
+      if (!state) {
+        state = { armed: true, lastHitMs: -Infinity };
+        this.kidsGameStates.set(s.id, state);
+      }
+
+      const ringCenter: Point = { x: s.p1.x, y: hitY };
+      const energy = motion.sampleCircle(ringCenter.x, ringCenter.y, 56, canvasWidth, canvasHeight);
+
+      if (energy < KIDS_MOTION_REARM) {
+        state.armed = true;
+        continue;
+      }
+
+      if (
+        !state.armed ||
+        energy < KIDS_MOTION_TRIGGER ||
+        nowMs - state.lastHitMs < KIDS_GAME_COOLDOWN_MS
+      ) {
+        continue;
+      }
+
+      state.armed = false;
+      state.lastHitMs = nowMs;
+
+      const velocity = Math.min(Math.max(0.5 + energy * 1.1, 0.5), 1.0);
+      const pluckT = Math.min(Math.max((hitY - s.p1.y) / Math.max(s.p2.y - s.p1.y, 1), 0.1), 0.9);
+      s.vibration = {
+        amplitude: Math.min(s.vibration.amplitude * 0.25 + velocity * 36, 44),
+        phase: 0,
+        pluckPos: pluckT,
+        sign: 1,
+        glow: 1.0,
+      };
+
+      this.spawnSparks(ringCenter, s.note.hue, 14, velocity);
+      this.spawnRipple(ringCenter, s.note.hue, 56 + velocity * 40);
+
+      const pan = ((ringCenter.x / Math.max(canvasWidth, 1)) * 2 - 1) * 0.72;
+      onPluck({
+        stringId: s.id,
+        point: ringCenter,
+        freq: s.note.freq,
+        velocity,
+        pluckPos: pluckT,
+        pan,
+        noteName: s.note.noteName,
+        hue: s.note.hue,
+      });
+    }
+  }
+
   public updateGamePlucks(
     hands: TrackedHand[],
     gameStrings: AirString[],
@@ -304,11 +446,24 @@ export class StringController {
 
       for (const s of gameStrings) {
         const key = `game:${hand.id}:${s.id}`;
-        const lastTime = this.lastPluckByHandString.get(key) ?? 0;
-        if (nowMs - lastTime < GAME_PLUCK_COOLDOWN_MS) continue;
+        let laneState = this.gameLaneStates.get(key);
+        if (!laneState) {
+          laneState = { lastHitMs: -Infinity, lastDirX: 0, insideRing: false };
+          this.gameLaneStates.set(key, laneState);
+        }
+
+        const ringCenter: Point = { x: s.p1.x, y: hitY };
+        const palmCurrD = dist(hand.palmCenter, ringCenter);
+        const midCurrD = dist(hand.middleTip, ringCenter);
+
+        // Ring hysteresis: stay latched inside until BOTH palm and middle fingertip exit
+        if (laneState.insideRing && palmCurrD > GAME_TAP_EXIT_RADIUS && midCurrD > GAME_TAP_EXIT_RADIUS) {
+          laneState.insideRing = false;
+        }
 
         let triggered = false;
-        let hitPoint: Point = { x: s.p1.x, y: hitY };
+        let isRingTap = false;
+        let hitPoint: Point = { ...ringCenter };
         let pluckT = 0.5;
         let moveX = hand.palmCenter.x - prevPalm.x;
         let moveY = hand.palmCenter.y - prevPalm.y;
@@ -338,31 +493,43 @@ export class StringController {
           }
         }
 
-        // 2. Direct target-ring tap (edge-triggered or fast pass-through)
-        if (!triggered) {
-          const ringCenter: Point = { x: s.p1.x, y: hitY };
-          const palmCurrD = dist(hand.palmCenter, ringCenter);
-          const palmPrevD = dist(prevPalm, ringCenter);
-          const midCurrD = dist(hand.middleTip, ringCenter);
-          const midPrevD = dist(prevMid, ringCenter);
-
-          const palmTap =
-            palmCurrD <= GAME_TAP_RADIUS && (palmPrevD > GAME_TAP_RADIUS || palmSpeed >= GAME_TAP_SPEED);
-          const midTap =
-            midCurrD <= GAME_TAP_RADIUS && (midPrevD > GAME_TAP_RADIUS || midSpeed >= GAME_TAP_SPEED);
-
-          if (palmTap || midTap) {
-            triggered = true;
-            hitPoint = { ...ringCenter };
-            pluckT = Math.min(Math.max((hitY - s.p1.y) / Math.max(s.p2.y - s.p1.y, 1), 0.1), 0.9);
-            if (midTap && !palmTap) {
-              moveX = hand.middleTip.x - prevMid.x;
-              moveY = hand.middleTip.y - prevMid.y;
-              speed = Math.max(midSpeed, 420);
-            } else {
-              speed = Math.max(palmSpeed, 420);
-            }
+        if (triggered) {
+          const dirX = Math.abs(moveX) >= 2 ? (moveX > 0 ? 1 : -1) : 0;
+          // Suppress return stroke crossing back over the same lane within RETURN_LOCKOUT_MS
+          if (
+            dirX !== 0 &&
+            laneState.lastDirX !== 0 &&
+            dirX === -laneState.lastDirX &&
+            nowMs - laneState.lastHitMs < RETURN_LOCKOUT_MS
+          ) {
+            laneState.lastDirX = 0;
+            continue;
           }
+          if (nowMs - laneState.lastHitMs < GAME_PLUCK_COOLDOWN_MS) {
+            continue;
+          }
+          laneState.lastHitMs = nowMs;
+          laneState.lastDirX = dirX;
+        } else {
+          // 2. Direct target-ring tap (strictly edge-triggered by hysteresis)
+          const enteredRing = palmCurrD <= GAME_TAP_RADIUS || midCurrD <= GAME_TAP_RADIUS;
+          if (!enteredRing || laneState.insideRing || nowMs - laneState.lastHitMs < GAME_PLUCK_COOLDOWN_MS) {
+            continue;
+          }
+          isRingTap = true;
+          triggered = true;
+          hitPoint = { ...ringCenter };
+          pluckT = Math.min(Math.max((hitY - s.p1.y) / Math.max(s.p2.y - s.p1.y, 1), 0.1), 0.9);
+          if (midCurrD <= GAME_TAP_RADIUS && palmCurrD > GAME_TAP_RADIUS) {
+            moveX = hand.middleTip.x - prevMid.x;
+            moveY = hand.middleTip.y - prevMid.y;
+            speed = Math.max(midSpeed, 420);
+          } else {
+            speed = Math.max(palmSpeed, 420);
+          }
+          laneState.insideRing = true;
+          laneState.lastHitMs = nowMs;
+          laneState.lastDirX = 0;
         }
 
         if (!triggered) continue;
@@ -371,7 +538,7 @@ export class StringController {
         const sx = s.p2.x - s.p1.x;
         const sy = s.p2.y - s.p1.y;
         const cross = sx * moveY - sy * moveX;
-        const sign = cross >= 0 ? 1 : -1;
+        const sign = isRingTap ? 1 : cross >= 0 ? 1 : -1;
 
         s.vibration = {
           amplitude: Math.min(s.vibration.amplitude * 0.35 + velocity * 36, 44),
@@ -381,7 +548,6 @@ export class StringController {
           glow: 1.0,
         };
 
-        this.lastPluckByHandString.set(key, nowMs);
         this.spawnSparks(hitPoint, s.note.hue, Math.round(10 + velocity * 6), velocity);
         this.spawnRipple(hitPoint, s.note.hue, 44 + velocity * 44);
 

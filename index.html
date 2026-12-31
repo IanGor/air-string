@@ -27,6 +27,9 @@
             AR-Игра
           </button>
         </nav>
+        <button id="kids-badge" class="kids-badge hidden" type="button" title="Выключить детский режим (K)">
+          Детский ✕
+        </button>
       </header>
 
       <div id="game-hud" class="game-hud hidden" aria-live="polite">
@@ -79,6 +82,14 @@
 
       <aside id="settings-popover" class="popover hidden" aria-label="Настройки">
         <div class="popover-section">
+          <div class="popover-label">Детский режим <kbd>K</kbd></div>
+          <button id="kids-btn" class="seg-btn kids-toggle" type="button" aria-pressed="false">
+            Детский режим: выкл
+          </button>
+          <p class="popover-sub">Реагирует на любое движение — для маленьких ручек</p>
+        </div>
+
+        <div class="popover-section">
           <div class="popover-label">Тембр</div>
           <div class="seg-row">
             <button id="timbre-rock" class="seg-btn active" type="button">Рок-гитара</button>
@@ -103,7 +114,7 @@
         </div>
 
         <p class="popover-note">
-          Клавиши: <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> режимы · <kbd>T</kbd> тембр · <kbd>R</kbd> рифф · <kbd>M</kbd> звук
+          Клавиши: <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> режимы · <kbd>K</kbd> детский · <kbd>T</kbd> тембр · <kbd>R</kbd> рифф · <kbd>M</kbd> звук
         </p>
       </aside>
 

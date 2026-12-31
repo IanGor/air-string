@@ -54,6 +54,9 @@ export class HandTracker {
         },
         runningMode: 'VIDEO',
         numHands: 2,
+        minHandDetectionConfidence: 0.25,
+        minHandPresenceConfidence: 0.25,
+        minTrackingConfidence: 0.25,
       });
     } catch {
       this.landmarker = await HandLandmarker.createFromOptions(vision, {
@@ -63,6 +66,9 @@ export class HandTracker {
         },
         runningMode: 'VIDEO',
         numHands: 2,
+        minHandDetectionConfidence: 0.25,
+        minHandPresenceConfidence: 0.25,
+        minTrackingConfidence: 0.25,
       });
     }
   }

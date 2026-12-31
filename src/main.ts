@@ -13,6 +13,7 @@ import type {
   TrackedHand,
 } from './types';
 import { HandTracker } from './vision/handTracker';
+import { MotionTracker } from './vision/motionTracker';
 
 const HINT_BY_STATE: Record<AppState, string> = {
   idle: 'Сведи два щипка рядом до вспышки узла и разведи руки',
@@ -35,6 +36,7 @@ const startBtn = document.getElementById('start-btn') as HTMLButtonElement;
 const statusMsg = document.getElementById('status-msg') as HTMLParagraphElement;
 
 const modeButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.mode-btn'));
+const kidsBadge = document.getElementById('kids-badge') as HTMLButtonElement;
 const hintPill = document.getElementById('hint-pill') as HTMLDivElement;
 const noteBadge = document.getElementById('note-badge') as HTMLDivElement;
 
@@ -44,6 +46,7 @@ const iconSoundOff = document.getElementById('icon-sound-off') as unknown as SVG
 const menuBtn = document.getElementById('menu-btn') as HTMLButtonElement;
 const settingsPopover = document.getElementById('settings-popover') as HTMLElement;
 
+const kidsBtn = document.getElementById('kids-btn') as HTMLButtonElement;
 const timbreRockBtn = document.getElementById('timbre-rock') as HTMLButtonElement;
 const timbreHarpBtn = document.getElementById('timbre-harp') as HTMLButtonElement;
 const songSmokeBtn = document.getElementById('song-smoke') as HTMLButtonElement;
@@ -60,6 +63,7 @@ const statCombo = document.getElementById('stat-combo') as HTMLSpanElement;
 const statAcc = document.getElementById('stat-acc') as HTMLSpanElement;
 
 const tracker = new HandTracker();
+const motionTracker = new MotionTracker();
 const synth = new StringSynth();
 const controller = new StringController();
 const rhythmGame = new RhythmGame();
@@ -71,6 +75,9 @@ let coverRect: CoverRect = { drawWidth: viewportWidth, drawHeight: viewportHeigh
 
 let appMode: AppMode = 'free';
 let instrumentMode: InstrumentMode = 'rock';
+let kidsMode = false;
+const lastGameLaneHitMs = new Map<number, number>();
+const lastFreeStringHitMs = new Map<number, number>();
 
 let running = false;
 let rafId = 0;
@@ -91,6 +98,7 @@ function updateCanvasSize(): void {
   canvas.height = Math.max(1, Math.round(viewportHeight * dpr));
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   coverRect = computeCoverRect(video.videoWidth, video.videoHeight, viewportWidth, viewportHeight);
+  motionTracker.reset();
   soloGuitar.resize(viewportWidth, viewportHeight);
   if (rhythmGame.isActive()) {
     rhythmGame.resize(viewportWidth, viewportHeight);
@@ -125,6 +133,22 @@ function syncSongButtons(): void {
 function syncTimbreButtons(): void {
   timbreRockBtn.classList.toggle('active', instrumentMode === 'rock');
   timbreHarpBtn.classList.toggle('active', instrumentMode === 'harp');
+}
+
+function syncKidsUi(): void {
+  kidsBtn.classList.toggle('active', kidsMode);
+  kidsBtn.setAttribute('aria-pressed', String(kidsMode));
+  kidsBtn.textContent = kidsMode ? 'Детский режим: вкл' : 'Детский режим: выкл';
+  kidsBadge.classList.toggle('hidden', !kidsMode);
+}
+
+function toggleKidsMode(): void {
+  kidsMode = !kidsMode;
+  rhythmGame.setKidsMode(kidsMode);
+  motionTracker.reset();
+  lastGameLaneHitMs.clear();
+  lastFreeStringHitMs.clear();
+  syncKidsUi();
 }
 
 function syncHud(): void {
@@ -261,6 +285,9 @@ function frame(nowMs: number): void {
     if (video.currentTime !== lastVideoTime) {
       lastVideoTime = video.currentTime;
       latestHands = tracker.detect(video, nowMs, coverRect);
+      if (kidsMode) {
+        motionTracker.update(video, coverRect, viewportWidth, viewportHeight);
+      }
     }
   }
 
@@ -268,6 +295,29 @@ function frame(nowMs: number): void {
     rhythmGame.update(dt, (step) => {
       synth.playBeat(step);
     });
+    const onGamePluck = (event: {
+      stringId: number;
+      point: { x: number; y: number };
+      freq: number;
+      velocity: number;
+      pluckPos: number;
+      pan: number;
+    }) => {
+      if (kidsMode) {
+        const last = lastGameLaneHitMs.get(event.stringId) ?? -Infinity;
+        if (nowMs - last < 300) return;
+        lastGameLaneHitMs.set(event.stringId, nowMs);
+      }
+      const result = rhythmGame.handleLanePluck(event.stringId, event.point);
+      lastPlayedNote = { noteName: result.noteName, hue: result.hue };
+      if (result.judgement === 'perfect') {
+        controller.spawnBurst(event.point, result.hue, 18, 1.0);
+      } else if (result.judgement === 'good') {
+        controller.spawnBurst(event.point, result.hue, 12, 0.8);
+      }
+      synth.pluck(result.freq, event.velocity, event.pluckPos, event.pan);
+    };
+
     controller.updateGamePlucks(
       latestHands,
       rhythmGame.strings,
@@ -275,17 +325,19 @@ function frame(nowMs: number): void {
       dt,
       nowMs,
       viewportWidth,
-      (event) => {
-        const result = rhythmGame.handleLanePluck(event.stringId, event.point);
-        lastPlayedNote = { noteName: result.noteName, hue: result.hue };
-        if (result.judgement === 'perfect') {
-          controller.spawnBurst(event.point, result.hue, 18, 1.0);
-        } else if (result.judgement === 'good') {
-          controller.spawnBurst(event.point, result.hue, 12, 0.8);
-        }
-        synth.pluck(result.freq, event.velocity, event.pluckPos, event.pan);
-      },
+      onGamePluck,
     );
+    if (kidsMode) {
+      controller.updateKidsGameMotion(
+        motionTracker,
+        rhythmGame.strings,
+        rhythmGame.hitY,
+        viewportWidth,
+        viewportHeight,
+        nowMs,
+        onGamePluck,
+      );
+    }
   } else if (appMode === 'solo') {
     soloGuitar.update(latestHands, dt, nowMs, viewportWidth, (event) => {
       lastPlayedNote = { noteName: event.noteName, hue: event.hue };
@@ -294,10 +346,34 @@ function frame(nowMs: number): void {
     });
     controller.updateSoloEffects(latestHands, dt);
   } else {
-    controller.update(latestHands, dt, nowMs, viewportWidth, instrumentMode, (event) => {
+    const onFreePluck = (event: {
+      stringId: number;
+      noteName: string;
+      hue: number;
+      freq: number;
+      velocity: number;
+      pluckPos: number;
+      pan: number;
+    }) => {
+      if (kidsMode) {
+        const last = lastFreeStringHitMs.get(event.stringId) ?? -Infinity;
+        if (nowMs - last < 260) return;
+        lastFreeStringHitMs.set(event.stringId, nowMs);
+      }
       lastPlayedNote = { noteName: event.noteName, hue: event.hue };
       synth.pluck(event.freq, event.velocity, event.pluckPos, event.pan);
-    });
+    };
+
+    controller.update(latestHands, dt, nowMs, viewportWidth, instrumentMode, onFreePluck);
+    if (kidsMode && controller.getState() === 'ready') {
+      controller.updateKidsFreeMotion(
+        motionTracker,
+        viewportWidth,
+        viewportHeight,
+        nowMs,
+        onFreePluck,
+      );
+    }
   }
 
   render(
@@ -315,6 +391,7 @@ function frame(nowMs: number): void {
     controller.trails,
     appMode === 'game' ? rhythmGame : null,
     appMode === 'solo' ? soloGuitar : null,
+    kidsMode,
     nowMs,
   );
 
@@ -394,6 +471,8 @@ document.addEventListener('click', () => {
   setPopoverOpen(false);
 });
 
+kidsBtn.addEventListener('click', toggleKidsMode);
+kidsBadge.addEventListener('click', toggleKidsMode);
 timbreRockBtn.addEventListener('click', () => setInstrumentMode('rock'));
 timbreHarpBtn.addEventListener('click', () => setInstrumentMode('harp'));
 songSmokeBtn.addEventListener('click', () => selectSong('smoke'));
@@ -413,6 +492,11 @@ window.addEventListener('keydown', (event) => {
 
   if (event.code === 'KeyM') {
     toggleMute();
+    return;
+  }
+
+  if (event.code === 'KeyK') {
+    toggleKidsMode();
     return;
   }
 
@@ -452,4 +536,5 @@ updateCanvasSize();
 syncModeButtons();
 syncTimbreButtons();
 syncSongButtons();
+syncKidsUi();
 syncHud();

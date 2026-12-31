@@ -117,6 +117,7 @@ export class RhythmGame {
   };
 
   private songId: SongId = 'smoke';
+  private kidsMode = false;
   private active = false;
   private songTimeSec = 0;
   private nextNoteId = 1;
@@ -125,6 +126,34 @@ export class RhythmGame {
   private nextSpecIndex = 0;
   private viewportWidth = 1280;
   private viewportHeight = 720;
+
+  public setKidsMode(enabled: boolean): void {
+    if (this.kidsMode === enabled) return;
+    this.kidsMode = enabled;
+    if (this.active) {
+      this.start(this.viewportWidth, this.viewportHeight);
+    }
+  }
+
+  public isKidsMode(): boolean {
+    return this.kidsMode;
+  }
+
+  private getEffectiveBpm(): number {
+    return SONGS[this.songId].bpm * (this.kidsMode ? 0.72 : 1.0);
+  }
+
+  private getTravelTimeSec(): number {
+    return this.kidsMode ? 2.35 : TRAVEL_TIME_SEC;
+  }
+
+  private getPerfectWindowSec(): number {
+    return this.kidsMode ? 0.24 : PERFECT_WINDOW_SEC;
+  }
+
+  private getGoodWindowSec(): number {
+    return this.kidsMode ? 0.48 : GOOD_WINDOW_SEC;
+  }
 
   public getSongId(): SongId {
     return this.songId;
@@ -209,8 +238,10 @@ export class RhythmGame {
     this.songTimeSec += safeDt;
 
     const song = SONGS[this.songId];
-    const beatSec = 60 / song.bpm;
+    const beatSec = 60 / this.getEffectiveBpm();
     const eighthSec = beatSec / 2;
+    const travelSec = this.getTravelTimeSec();
+    const goodWindowSec = this.getGoodWindowSec();
 
     // Fire drum beats strictly on eighth-note grid
     while (this.songTimeSec >= this.nextBeatStep * eighthSec) {
@@ -218,15 +249,15 @@ export class RhythmGame {
       this.nextBeatStep += 1;
     }
 
-    // Spawn upcoming notes TRAVEL_TIME_SEC ahead of their exact beat timestamp
-    const horizonSec = this.songTimeSec + TRAVEL_TIME_SEC;
+    // Spawn upcoming notes travelSec ahead of their exact beat timestamp
+    const horizonSec = this.songTimeSec + travelSec;
     while (true) {
       const spec = song.notes[this.nextSpecIndex];
       const beatTime = LEAD_IN_BEATS + this.nextLoopIndex * song.loopBeats + spec.beat;
       const hitTimeSec = beatTime * beatSec;
       if (hitTimeSec > horizonSec) break;
 
-      const spawnTimeSec = hitTimeSec - TRAVEL_TIME_SEC;
+      const spawnTimeSec = hitTimeSec - travelSec;
       this.spawnNote(spec, song.lanes[spec.lane].hue, spawnTimeSec, hitTimeSec);
 
       this.nextSpecIndex += 1;
@@ -245,10 +276,10 @@ export class RhythmGame {
         continue;
       }
 
-      const progress = (this.songTimeSec - note.spawnTimeSec) / TRAVEL_TIME_SEC;
+      const progress = (this.songTimeSec - note.spawnTimeSec) / travelSec;
       note.y = this.topY + progress * travelDist;
 
-      if (this.songTimeSec - note.hitTimeSec > GOOD_WINDOW_SEC) {
+      if (this.songTimeSec - note.hitTimeSec > goodWindowSec) {
         note.status = 'missed';
         this.stats.misses += 1;
         this.stats.combo = 0;
@@ -299,13 +330,16 @@ export class RhythmGame {
 
     this.laneFlash[laneIndex] = 1.0;
 
+    const goodWindowSec = this.getGoodWindowSec();
+    const perfectWindowSec = this.getPerfectWindowSec();
+
     let bestNote: GameNote | null = null;
-    let bestDelta = GOOD_WINDOW_SEC + 1;
+    let bestDelta = goodWindowSec + 1;
 
     for (const note of this.notes) {
       if (note.status !== 'active' || note.lane !== laneIndex) continue;
       const delta = Math.abs(this.songTimeSec - note.hitTimeSec);
-      if (delta <= GOOD_WINDOW_SEC && delta < bestDelta) {
+      if (delta <= goodWindowSec && delta < bestDelta) {
         bestDelta = delta;
         bestNote = note;
       }
@@ -333,7 +367,7 @@ export class RhythmGame {
     }
     this.stats.multiplier = Math.min(4, 1 + Math.floor(this.stats.combo / 8));
 
-    if (bestDelta <= PERFECT_WINDOW_SEC) {
+    if (bestDelta <= perfectWindowSec) {
       this.stats.score += 100 * this.stats.multiplier;
       this.spawnPopup(popupX, popupY, 'PERFECT!', '#5eead4', 1.15);
       return {
